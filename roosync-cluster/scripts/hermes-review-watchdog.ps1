@@ -285,6 +285,12 @@ function Get-RestMarkedReviewsByRepo {
     foreach ($report in @($reports)) {
         if (($now - $report.LastWriteTimeUtc).TotalHours -gt 3) { continue }
         $raw = Get-Content $report.FullName -Raw
+        # 2026-11-26 16:07Z: a run killed mid-flight leaves a ZERO-BYTE report
+        # (2026-11-26_15-47-16.md, 0 o, run 'interrupted' by the gateway restart).
+        # Get-Content -Raw returns $null and LastIndexOf threw, so the whole organ
+        # exited 1 on every tick instead of falling back to the next report. An
+        # unreadable report is an abort-class blind input, never a crash.
+        if ([string]::IsNullOrEmpty($raw)) { $aborts++; continue }
         $idx = $raw.LastIndexOf('## Response')
         if ($idx -lt 0) { continue }
         $responseText = $raw.Substring($idx)
