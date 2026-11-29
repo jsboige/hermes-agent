@@ -103,6 +103,18 @@
     PENDING, bounded by MaxInFlightMinutes so a run that dies without ever
     writing last_run_at (machine death) still alerts.
 
+    THIRTEENTH blindness, reproduced in dry-run 2026-11-28 23:59Z (false MISSING
+    path): the bus cross-read scanned the LIVE intercom only. A condensation
+    moves the tour post into an archive (global-<ts>.md), after which the live
+    read no longer sees it. Measured: the 12:14Z tour posted at 13:06:04Z, the
+    21:35Z condensation archived it, and with a dead or stale G: mirror the
+    cross-read answered "unavailable" -> MISSING for a delivered tour. The
+    mirror path already reads the archives written after the fire; the bus path
+    now does the same (read_archive listing + the archives written at/after the
+    fire, messages scanned with the title predicate). Still NOT covered on the
+    bus path: the consolidated Status line (the >=T#197 fallback above), which
+    the bus cross-read does not read.
+
     Telegram alert goes to the same review chat as hermes-review-watchdog.ps1.
     A cooldown (state file) prevents spam; only a DELIVERED alert starts it.
     Every run logs to cluster-tour-watchdog.log. Dates follow the review-watchdog
@@ -135,6 +147,7 @@ param(
     [string]$ReviewChatId = "-1003904676273",
     [double]$PostMarginMinutes = 15.0,   # how long after a fire the global post may appear
     [double]$MaxInFlightMinutes = 150.0, # a dispatched run may still post up to this old a fire (12th blindness)
+    [int]$MaxBusArchivesPerTick = 8,      # condensed archives read through the bus on the MISSING path, oldest first (13th blindness)
     [double]$CooldownMinutes = 120.0,    # min gap between alerts
     [string]$LogPath = "$PSScriptRoot\..\logs\cluster-tour-watchdog.log",
     [string]$StateFile = "$PSScriptRoot\..\logs\cluster-tour-watchdog-state.json",
@@ -484,14 +497,97 @@ function Publish-GlobalWarn {
     return ($null -ne $result -and $result -match 'success\\{0,2}"\s*:\s*true')
 }
 
+# Payload object of a bus answer. result.content[].text holds a JSON document
+# that the route may follow with a timing trailer (" [.. roosync_dashboard 74ms]"),
+# which ConvertFrom-Json rejects (measured 2026-11-28T00:20Z): anything before
+# the first or after the last closing brace is trimmed. Returns $null when the
+# answer carries no JSON object.
+function Get-RsmPayload {
+    param([string]$Raw)
+    $j = $Raw | ConvertFrom-Json
+    $text = $null
+    if ($j.result -and $j.result.content) {
+        foreach ($c in @($j.result.content)) { if ($c.type -eq 'text' -and $c.text) { $text = "$($c.text)"; break } }
+    }
+    if (-not $text) { return $null }
+    $start = $text.IndexOf('{')
+    $end = $text.LastIndexOf('}')
+    if ($start -lt 0 -or $end -le $start) { return $null }
+    return ($text.Substring($start, $end - $start + 1) | ConvertFrom-Json)
+}
+
+# 13th-blindness guard (2026-11-28): the condensation archives written at/after
+# $Since, read through the BUS. A bus-served archive is structured, not markdown:
+# archiveData.messages[] = { id, timestamp, author, content, tags } (measured on
+# global-2026-11-28T15-23-25.md: message 7, 13:06:04.659Z, holds the 12:14Z tour).
+# Same archive-name rule as Get-LastClusterHealthTimestamp, same title predicate
+# as the live scan. Oldest first and capped: the post follows its fire closely,
+# so the earliest candidates are the likely holders and a hanging bus cannot
+# hold the tick for more than MaxBusArchivesPerTick calls. Returns the newest
+# tour timestamp found, or $null (nothing found or bus unavailable — the caller
+# then keeps its verdict: the guard degrades open, it never blocks).
+function Get-ClusterHealthTimestampFromBusArchives {
+    param([datetime]$Since, [string]$TourTitle)
+    $list = Invoke-RsmDashboard @{ action = 'read_archive'; type = 'global' }
+    if (-not $list) { Write-Log "bus archive cross-read unavailable (no route answered)" "WARN"; return $null }
+    $candidates = @()
+    try {
+        $p = Get-RsmPayload $list
+        if ($p -and $p.archives) {
+            foreach ($n in @($p.archives)) {
+                if ("$n" -match '^global-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})') {
+                    $archivedAt = ConvertTo-UtcDateTime "$($Matches[1])T$($Matches[2]):$($Matches[3]):$($Matches[4])Z"
+                    if ($null -ne $archivedAt -and $archivedAt -ge $Since) { $candidates += "$n" }
+                }
+            }
+        }
+    } catch {
+        Write-Log "bus archive listing parse failed: $($_.Exception.Message)" "WARN"
+        return $null
+    }
+    # The listing is newest first; read the earliest archive first.
+    [array]::Reverse($candidates)
+    $lastTs = $null
+    $read = 0
+    foreach ($n in $candidates) {
+        if ($read -ge $MaxBusArchivesPerTick) { break }
+        $raw = Invoke-RsmDashboard @{ action = 'read_archive'; type = 'global'; archiveFile = $n }
+        if (-not $raw) { Write-Log "bus archive cross-read: no route answered for $n" "WARN"; break }
+        $read++
+        try {
+            $p = Get-RsmPayload $raw
+            if ($p -and $p.archiveData -and $p.archiveData.messages) {
+                foreach ($m in @($p.archiveData.messages)) {
+                    if ("$($m.content)" -match $TourTitle) {
+                        $t = ConvertTo-UtcDateTime $m.timestamp
+                        if ($null -ne $t -and ($null -eq $lastTs -or $t -gt $lastTs)) { $lastTs = $t }
+                    }
+                }
+            }
+        } catch {
+            Write-Log "bus archive parse failed ($n): $($_.Exception.Message)" "WARN"
+        }
+        if ($null -ne $lastTs -and $lastTs -ge $Since) { break }
+    }
+    $found = if ($null -ne $lastTs) { $lastTs.ToString("o", $Invariant) } else { "none" }
+    Write-Log "bus archive cross-read: $($candidates.Count) archive(s) written at/after $($Since.ToString('o',$Invariant)), $read read, last tour $found" "INFO"
+    return $lastTs
+}
+
 # ELEVENTH-blindness guard (2026-11-06, T#207): same title matching as
 # Get-LastClusterHealthTimestamp, but reading through the BUS (PG-backed) —
 # the G: mirror can lag the cloud-first store. Returns the last [CLUSTER-HEALTH]
-# intercom timestamp the BUS serves, or $null when the bus is unreachable/blank
-# (caller keeps the mirror verdict in that case — degrade open, never block).
+# intercom timestamp the BUS serves (live intercom, then — 13th blindness, when
+# the live read holds nothing at/after $Since — the archives condensed since),
+# or $null when the bus is unreachable/blank (caller keeps the mirror verdict
+# in that case — degrade open, never block).
 function Get-LastClusterHealthTimestampFromBus {
+    param([datetime]$Since = [datetime]::MinValue)
+    # One predicate for both scans; the mirror path's comment documents the forms.
+    $tourTitle = "(?m)^(?:\\?#){0,2}\s*\[CLUSTER-HEALTH\](?:\[[^\]]+\])*\s+T#\d+"
     $raw = Invoke-RsmDashboard @{ action = 'read'; type = 'global'; section = 'intercom' }
     if (-not $raw) { Write-Log "bus cross-read unavailable (no route answered)" "WARN"; return $null }
+    $lastTs = $null
     try {
         $j = $raw | ConvertFrom-Json
         $texts = @()
@@ -499,21 +595,23 @@ function Get-LastClusterHealthTimestampFromBus {
             foreach ($c in @($j.result.content)) { if ($c.type -eq 'text' -and $c.text) { $texts += "$($c.text)" } }
         }
         if (-not $texts.Count) { Write-Log "bus cross-read: no text content in response" "WARN"; return $null }
-        $lastTs = $null
         $pattern = '(?m)^### \[([0-9T:\-\.]+Z)\][^\r\n]*\r?\n([\s\S]*?)(?=^### \[|\z)'
         foreach ($text in $texts) {
             foreach ($m in [regex]::Matches($text, $pattern)) {
-                if ($m.Groups[2].Value -match "(?m)^(?:\\?#){0,2}\s*\[CLUSTER-HEALTH\](?:\[[^\]]+\])*\s+T#\d+") {
+                if ($m.Groups[2].Value -match $tourTitle) {
                     $t = ConvertTo-UtcDateTime $m.Groups[1].Value
                     if ($null -ne $t -and ($null -eq $lastTs -or $t -gt $lastTs)) { $lastTs = $t }
                 }
             }
         }
-        return $lastTs
     } catch {
         Write-Log "bus cross-read parse failed: $($_.Exception.Message)" "WARN"
         return $null
     }
+    if ($null -ne $lastTs -and $lastTs -ge $Since) { return $lastTs }
+    $archived = Get-ClusterHealthTimestampFromBusArchives $Since $tourTitle
+    if ($null -ne $archived -and ($null -eq $lastTs -or $archived -gt $lastTs)) { $lastTs = $archived }
+    return $lastTs
 }
 
 # --- main ---
@@ -558,10 +656,10 @@ if ($isNewFire -and $fireAgeMin -ge $PostMarginMinutes) {
         # can lag the cloud-first store — cross-read the BUS before declaring a
         # tour lost. Confirmation flips to OK; a bus failure keeps the mirror
         # verdict (degrade open, never block the organ).
-        $busHealth = Get-LastClusterHealthTimestampFromBus
+        $busHealth = Get-LastClusterHealthTimestampFromBus -Since $fireAnchor.AddMinutes(-5)
         if ($null -ne $busHealth -and $busHealth -ge $fireAnchor.AddMinutes(-5)) {
             $verdict = "OK"
-            $detail = "bus cross-read found [CLUSTER-HEALTH] @ $($busHealth.ToString('o',$Invariant)) — G: mirror stale at this tick (11th-blindness guard)"
+            $detail = "bus cross-read found [CLUSTER-HEALTH] @ $($busHealth.ToString('o',$Invariant)) — G: mirror stale at this tick (11th/13th-blindness guard)"
             Write-Log "MISSING downgraded to OK by bus cross-read (mirror stale): last_health_bus=$($busHealth.ToString('o',$Invariant))" "INFO"
         } elseif ((Test-ClusterTourRunInFlight) -and $fireAgeMin -lt $MaxInFlightMinutes) {
             # 12th-blindness guard: the dispatched run has not ended, so the post
