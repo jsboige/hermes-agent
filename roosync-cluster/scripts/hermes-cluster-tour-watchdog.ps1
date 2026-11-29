@@ -90,6 +90,19 @@
     failure keeps the mirror verdict — the guard degrades open, it never blocks
     the organ. Mirror-only evidence can no longer declare a tour lost.
 
+    TWELFTH blindness, measured 2026-11-28 on the 12:14Z fire (false MISSING):
+    the post margin is 15 min but the tour RUN is not bounded by it. That fire
+    ran 52 min (12:14:02 -> 13:06:36, slow hub) and posted its [CLUSTER-HEALTH]
+    at 13:06:04Z. The 12:49Z tick saw no post, the bus agreed (nothing to find
+    yet), and declared MISSING with the cause "aucun rapport de run dans les 30
+    min du fire (le run n'a pas demarre ?)" — the run had started 35 min earlier
+    and was still in flight. A [WARN] landed on global for a tour that was
+    delivered 17 min later. Guard: a MISSING verdict now requires the run of
+    that fire to be FINISHED (jobs.json: last_run_at >= last_dispatch.
+    dispatched_at). While the dispatched run has not ended the verdict is
+    PENDING, bounded by MaxInFlightMinutes so a run that dies without ever
+    writing last_run_at (machine death) still alerts.
+
     Telegram alert goes to the same review chat as hermes-review-watchdog.ps1.
     A cooldown (state file) prevents spam; only a DELIVERED alert starts it.
     Every run logs to cluster-tour-watchdog.log. Dates follow the review-watchdog
@@ -121,6 +134,7 @@ param(
     [int]$BusTimeoutSec = 60,            # an append can take ~45 s when condensation fires
     [string]$ReviewChatId = "-1003904676273",
     [double]$PostMarginMinutes = 15.0,   # how long after a fire the global post may appear
+    [double]$MaxInFlightMinutes = 150.0, # a dispatched run may still post up to this old a fire (12th blindness)
     [double]$CooldownMinutes = 120.0,    # min gap between alerts
     [string]$LogPath = "$PSScriptRoot\..\logs\cluster-tour-watchdog.log",
     [string]$StateFile = "$PSScriptRoot\..\logs\cluster-tour-watchdog-state.json",
@@ -270,6 +284,37 @@ function Get-ClusterTourFireAnchor {
     } catch {
         Write-Log "jobs.json parse failed: $($_.Exception.Message)" "WARN"
         return $null
+    }
+}
+
+# 12th-blindness guard (2026-11-28, 12:14Z fire): a MISSING verdict needs the run
+# of the fire to be FINISHED. last_dispatch.dispatched_at = START of the dispatched
+# run, last_run_at = END of the last finished run: while the end predates the
+# start, the run is still in flight and its post has not had its chance (that
+# fire ran 52 min and posted at +52; the 12:49Z tick declared it MISSING at +35).
+# Timestamps only — the `state` vocabulary of jobs.json is not a measured contract.
+# Returns $false whenever the file cannot be read: the guard must never turn an
+# unreadable jobs.json into a perpetual PENDING.
+function Test-ClusterTourRunInFlight {
+    if (-not (Test-Path $JobsFile)) { return $false }
+    try {
+        $data = Get-Content $JobsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($job in $data.jobs) {
+            if ((-not $ClusterTourJobId -or "$($job.id)" -eq $ClusterTourJobId) -and $job.name -like "*cluster-tour*") {
+                $dispatched = $null
+                if ($job.last_dispatch -and $job.last_dispatch.dispatched_at) {
+                    $dispatched = ConvertTo-UtcDateTime $job.last_dispatch.dispatched_at
+                }
+                if ($null -eq $dispatched) { return $false }
+                $ended = ConvertTo-UtcDateTime $job.last_run_at
+                if ($null -eq $ended) { return $true }
+                return ($ended -lt $dispatched)
+            }
+        }
+        return $false
+    } catch {
+        Write-Log "in-flight check failed (jobs.json unreadable): $($_.Exception.Message)" "WARN"
+        return $false
     }
 }
 
@@ -518,6 +563,12 @@ if ($isNewFire -and $fireAgeMin -ge $PostMarginMinutes) {
             $verdict = "OK"
             $detail = "bus cross-read found [CLUSTER-HEALTH] @ $($busHealth.ToString('o',$Invariant)) — G: mirror stale at this tick (11th-blindness guard)"
             Write-Log "MISSING downgraded to OK by bus cross-read (mirror stale): last_health_bus=$($busHealth.ToString('o',$Invariant))" "INFO"
+        } elseif ((Test-ClusterTourRunInFlight) -and $fireAgeMin -lt $MaxInFlightMinutes) {
+            # 12th-blindness guard: the dispatched run has not ended, so the post
+            # may still land. PENDING (not asserted): a later tick re-judges it.
+            $verdict = "PENDING"
+            $detail = "fire @ $($fireAnchor.ToString('o',$Invariant)) -> no [CLUSTER-HEALTH] yet, but the tour run dispatched for this fire is still IN FLIGHT (jobs.json: last_run_at < dispatched_at) — asserting only once it ends, or at ${MaxInFlightMinutes}min"
+            Write-Log "MISSING withheld: tour run still in flight (fire age $([int]$fireAgeMin) min < $MaxInFlightMinutes)." "INFO"
         } else {
             $verdict = "MISSING"
             $lastHealthStr = if ($lastHealth) { $lastHealth.ToString("o", $Invariant) } else { "never" }
