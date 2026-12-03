@@ -21,6 +21,10 @@ import sys
 import time
 from datetime import datetime, timezone
 
+# A child that never answers hangs the caller forever: the checker is an
+# instrument, and an instrument that hangs is indistinguishable from one that
+# is broken. Every `gh` attempt is therefore bounded (repo health rule HX006).
+GH_TIMEOUT = 90
 QUERY = """query($login: String!) { user(login: $login) { contributionsCollection {
   pullRequestReviewContributions(first: 100, orderBy: {direction: DESC}) { nodes {
     pullRequestReview { databaseId submittedAt state body commit { oid } }
@@ -89,11 +93,17 @@ def gh_api(args, attempts=3):
     broken script, not like "the instrument could not measure" — and the next line
     of an incident report would have been "the checker is broken", which was false.
     Returns None when every attempt failed; the caller then says so explicitly.
+    A hung `gh` counts as a failed attempt, not as a hang: the attempt is
+    bounded by GH_TIMEOUT and a timeout is retried like any other transient
+    failure, so the caller always reaches its own "cannot measure" branch.
     """
     last = None
     for i in range(attempts):
-        last = subprocess.run(args, capture_output=True, text=True)
-        if last.returncode == 0:
+        try:
+            last = subprocess.run(args, capture_output=True, text=True, timeout=GH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            last = None
+        if last is not None and last.returncode == 0:
             return last.stdout
         if i + 1 < attempts:
             time.sleep(2 * (i + 1))

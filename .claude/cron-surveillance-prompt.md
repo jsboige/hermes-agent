@@ -26,7 +26,7 @@ Lis en parallèle :
 - le registre `memory/user-question-registry.md` (questions ouvertes au user)
 - l'**inbox RooSync du siège** : `roosync_messages(action: "inbox", status: "unread")` — ne traiter QUE les messages adressés à `myia-ai-01:hermes-agent` (les `[MENTION]` adressés à `myia-ai-01` seul appartiennent aux autres lanes : ne pas y toucher). Le bot ne peut PAS lire ces messages (derrière le proxy il sert l'inbox `myia-ai-01:roo-extensions`) : toute TASK de re-review / re-réponse adressée au siège se traite côté harnais (poster sous clusterManager-Myia via le `gh` du conteneur, `env -u GH_TOKEN`), puis répondre au DM et le marquer lu. Précédent 19/10 : TASK c2190, 3 re-reviews posées.
 
-Identifie : le dernier `[STATUS 3h]`, les réponses à tes `[ASK]` (nanoclaw, claudish), les réponses user, les TASK en attente dans l'inbox du siège.
+Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, claudish), les réponses user, les TASK en attente dans l'inbox du siège.
 
 ## Vérifications (concises, preuve par commande)
 
@@ -40,8 +40,15 @@ Identifie : le dernier `[STATUS 3h]`, les réponses à tes `[ASK]` (nanoclaw, cl
 2. **Gateway vivant** : `docker exec hermes ps -eo pid,user,args | grep -E "^ *[0-9]+ hermes .*sys.argv\[0\]='hermes'"`
    (le gateway est un python avec `argv[0]='hermes'` ; `pgrep -f "gateway run"` ne vise que le wrapper s6
    root). NE PAS afficher la sortie brute de `ps` : les args `mcp-remote` portent le bearer MCP.
-3. **Crons bot** : les **rapports** `C:\Users\MYIA\.hermes\cron\output\<job-id>\*.md` sont l'instrument PRIMAIRE et
-   suffisant (liste des jobs actifs, horodatage, contenu, queue classable). `hermes cron list` n'est PAS nécessaire —
+3. **Crons bot** : l'instrument PRIMAIRE du **comptage** est `/opt/data/cron/executions.db` (SQLite dans le conteneur :
+   `job_id, status, started_at, finished_at, error` ; lecture `docker exec hermes python3 -c` + sqlite3). Il rend les
+   complétés / **morts** / **`running`** et distingue un slot **SKIPPÉ** (aucune ligne du tout — single-instance du
+   scheduler pendant un run actif, by-design) d'un run vraiment mort. Mesure fondatrice 15/11 : le run pr-review
+   09:05 a duré **87 min**, faisant sauter 09:35 et 10:05 sans aucune mort ; sur la même fenêtre un comptage par
+   rapports annonçait « 0 mort » alors qu'il y en avait **2** (429) + 1 running invisible aux rapports. Les
+   **rapports** `C:\Users\MYIA\.hermes\cron\output\<job-id>\*.md` restent l'instrument du **contenu** (horodatage,
+   queue classable, bilan `N/N`) mais ne classent PAS la mortalité : un run `failed` écrit un rapport avec
+   `## Error`, un run `running` n'a pas encore de rapport. `hermes cron list` n'est PAS nécessaire —
    mesuré 2 fois (03/11 05:53Z et 17:53Z) : la commande **pend > 120 s** dans le conteneur et doit être tuée, ce qui
    coûte une tâche de fond pour une information déjà présente dans les rapports et `jobs.json`. Ne l'appeler que si
    un job manque à l'appel dans `jobs.json` (et alors en tâche de fond, jamais en premier plan). Pour chaque job actif : dernier run < 2 périodes,
@@ -149,7 +156,7 @@ Identifie : le dernier `[STATUS 3h]`, les réponses à tes `[ASK]` (nanoclaw, cl
    `load_gateway_config_for_runner()` dans le conteneur après `load_hermes_dotenv` et vérifier
    `platforms[TELEGRAM].enabled = True`.
 6. **Bus RooSync (capabilité)** : dernier write du BOT (`myia-ai-01|hermes-agent` hors posts harnais
-   `[STATUS 3h]`) sur `workspace-cluster-coordination`. Lire ce que disent les bots (Hermes + NanoClaw) :
+   `[STATUS 12h]`) sur `workspace-cluster-coordination`. Lire ce que disent les bots (Hermes + NanoClaw) :
    regex `bus down|undelivered|fallback|write failed|no dashboard|MCP.*down|recovery|downgrad`.
    **PIÈGE DESTRUCTIF (`action:"delete"` = suppresseur de DASHBOARD, pas éditeur de message) — mesuré 03/11 05:03Z** :
    la lane notebook-audit a voulu retirer un message mal routé avec `delete` + `messageId` et a **détruit
@@ -163,7 +170,7 @@ Identifie : le dernier `[STATUS 3h]`, les réponses à tes `[ASK]` (nanoclaw, cl
 
 ## Mise en place (avancer d'un cran à chaque fire, puis le consigner)
 
-État courant tenu dans le post `[STATUS 3h]` (cases à cocher). Prends le premier item actionnable non
+État courant tenu dans le post `[STATUS 12h]` (cases à cocher). Prends le premier item actionnable non
 bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise).
 
 - [x] **Audit des backups planifiés d'ai-01 (mandat user, fire 04:53Z 24/10)** — lecture seule, posté sur
@@ -467,7 +474,7 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
 `roosync_dashboard(action: "append", type: "workspace", workspace: "hermes-agent", author: {machineId: "myia-ai-01", workspace: "hermes-agent"}, tags: ["DONE"], content: ...)`
 
 ```
-[STATUS 3h — Hermes ai-01] <TIMESTAMP UTC>
+[STATUS 12h — Hermes ai-01] <TIMESTAMP UTC>
 Verdict : NOMINAL / WATCH / ALERT / SETUP.
 - Conteneur / gateway / ressources
 - Crons bot : <job → dernier run, échecs silencieux>
@@ -500,8 +507,8 @@ machine/Docker : la session survit, et son cron avec elle (incident 19/10 01:54Z
 créé un cron chacune sans lister d'abord → **3 jobs identiques**, triple fire à venir, corrigé).
 1. `CronList` → note le/les job ID(s) de surveillance existant(s). **Toujours, même sur une reprise.**
 2. `CronDelete` de CHACUN (y compris celui qui te fait fire maintenant).
-3. `CronCreate(cron: "23 */3 * * *", prompt: "/surveillance", recurring: true)`.
-4. `CronList` → confirme exactement 1, et note le **nouveau job ID** dans le post `[STATUS 3h]`.
+3. `CronCreate(cron: "23 */12 * * *", prompt: "/surveillance", recurring: true)` (cadence 12h — mandat user 15/11 « ralenti ton cron à 12h » ; 3h avant).
+4. `CronList` → confirme exactement 1, et note le **nouveau job ID** dans le post `[STATUS 12h]`.
 Il doit toujours y avoir **exactement 1** job de surveillance. **Signature du défaut : deux `/surveillance` à ~1 min
 d'écart** — ne PAS réexécuter le cycle, faire CronList et nettoyer les surnuméraires.
 
