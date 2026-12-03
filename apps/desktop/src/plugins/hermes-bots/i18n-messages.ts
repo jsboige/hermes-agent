@@ -6,11 +6,14 @@ import { type CanonicalGroupMessages } from './canonical-group-locales'
 import { type CrossGatewayGroupMessages } from './cross-gateway-locales'
 import { type GroupChatMessages } from './group-chat-locales'
 import type { RosterChromeMessages } from './roster-chrome-locales'
+import { type TeammateWaitMessages } from './teammate-wait-locales'
 
 export type BotsMessages = {
   canonical: { [K in keyof CanonicalGroupMessages]: string }
   /** Group chats seating bots from more than one connected machine. */
   crossGateway: { [K in keyof CrossGatewayGroupMessages]: CrossGatewayGroupMessages[K] }
+  /** The "Waiting on teammates" strip above a Bot Chat composer (`teammate-waits.tsx`). */
+  waiting: TeammateWaitMessages
   /** Left rail: the bot + group-chat roster. */
   editor: {
     fullConfigHint: string
@@ -53,8 +56,6 @@ export type BotsMessages = {
     newerGateway: string
     emptySkillsHint: string
     defaultToolsHint: string
-    catalog: string
-    catalogInstalled: string
     mcpHint: string
     creating: string
     createBot: string
@@ -193,6 +194,10 @@ export type BotsMessages = {
     openUnreachableMessage: string
     openChatFailedTitle: (botName: string) => string
     openChatFailedMessage: string
+    /** One-line reasons a redesign agent row's failed open states in the toast body. */
+    openReasonParked: (botName: string) => string
+    openReasonUnreachable: string
+    openReasonTimeout: (botName: string) => string
     openGateways: string
     /** Stands under the bot's name in a chat it has not spoken in yet. */
     chatEmpty: string
@@ -298,21 +303,6 @@ export type BotsMessages = {
   }
   /** Skills hub + MCP setup surfaces embedded in the bot editor. */
   tools: {
-    addServerFailed: string
-    noTarget: string
-    setKeyFailed: (name: string) => string
-    configured: (name: string) => string
-    authenticated: (name: string) => string
-    testFailed: string
-    completeSignIn: string
-    needsSetup: (name: string) => string
-    setUpDone: string
-    saveTest: string
-    authorizing: string
-    working: string
-    setupFailed: string
-    signIn: string
-    setUp: string
     filterSkills: string
     noMcpServers: string
   }
@@ -344,6 +334,9 @@ export type BotsMessages = {
     portalWatching: string
     portalYouControl: string
     portalOtherControls: string
+    holderAgent: string
+    holderYou: string
+    holderViewer: string
     portalStopped: string
     portalNotInstalled: string
     portalUnsupported: string
