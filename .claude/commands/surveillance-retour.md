@@ -1,0 +1,3 @@
+# Surveillance du retour po-2026
+
+Lire les dashboards workspace hermes-agent et cluster-coordination. Coordonner avec ai-01:hermes-agent, seul siège actif pour le bot, et suivre le plan de continuité. Contrôler l'ancien conteneur et ses gardes uniquement en lecture seule. Son arrêt est volontaire : ne jamais démarrer ni redémarrer Docker ou un conteneur, ne pas modifier les tâches planifiées, les volumes, les identifiants ou le routage, et ne pas déclencher de restauration automatique. Ne pas reproduire les travaux du siège ai-01. Rapporter les observations datées, les incertitudes et les suites au dashboard hermes-agent. Toute évolution du plan nécessite une coordination explicite avec son propriétaire et respecte les consignes de l'utilisateur.
