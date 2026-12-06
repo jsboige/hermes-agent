@@ -372,11 +372,17 @@ Auth: `Authorization: Bearer ${MCP_AUTH_TOKEN}` from `.env.secrets`.
 
 **Gotcha (fixed 2026-10-09) — only a DELIVERED alert may start the cooldown.** `$shouldAlert` was set *before* `Send-Telegram`, so a failed delivery still stamped `LastAlert` and suppressed the next 4h. Measured 08:07Z: the send timed out and the alert was silently lost. Retrying costs nothing since nothing reached Telegram.
 
+**Known blind spot (2026-12-05, NOT fixed) — the sample is the 20 newest open PRs.** `$MaxPrsPerRepo = 20` with `pulls?state=open&sort=created&direction=desc` means only the 20 most recently *created* open PRs per repo are inspected. Measured 05/12 23:37Z: `ALERT - no review in 4.6h … jsboige/CoursIA(open=20,lastBotReviewAmongOpenPrs=never)` while open PR #30567 carried a `clusterManager-Myia` review posted 23:04:54Z — 33 open PRs had been created since 17:37Z, so the sample held only PRs younger than the reviewed one. During a creation burst (or when reviewed PRs are merged at once) the sample carries no review and the guard false-alarms each time the 4h cooldown elapses; `open=20` and `26 open PR(s)` are sample sizes (151 open PRs in reality). Verify an alert against one recently reviewed PR before reading it as a review outage. Remedies tested and rejected: the repo Events feed (its latest 100 events covered ~15 min during the merge storm, review absent); sampling by `updated` (CI/bot re-stamps saturate it too). A review does bump the PR's `updated_at`, but more than 100 PRs moved within 4h, so per-PR review fetches are too costly. Pausing the guard is an open user question; a redesign belongs to whatever bot role returns to this lane.
+
 **Related trap (same date):** the surveillance routine's check 4 used `gh api search/issues -f q=...` without `-X GET`. `-f` switches `gh api` to **POST** ("POST if any parameters were added"), and `POST /search/issues` returns **404 Not Found** — the check could never work. It also carried `sort:updated-desc` *inside* `q`, where it is parsed as a search term, narrowing the result to a single bogus match; `sort`/`order` are separate parameters.
 
 **Gotcha:** `Invoke-RestMethod` auto-deserializes JSON dates to `[datetime]` under the current culture (fr-FR here), which breaks naive subtraction and string round-tripping. All timestamps are normalized to UTC `[datetime]` via `ConvertTo-UtcDateTime` and formatted with `InvariantCulture` (else comma decimals like "722,2h").
 
 **Context:** added 2026-08-07 after the user flagged "Hermes ne fait plus de reviews" — which was the z.ai 429 storm (resolved by the claudish switch), not a live gap; the watchdog catches the next silent one.
+
+### Status collector — its Telegram alerts never leave this host
+
+`roosync-cluster/scripts/hermes-status-collector.ps1` (task `Hermes-Status-Collector`, every 30 min) writes `host-status.json` into the host volume, `docker cp`s it into the container (that succeeds on a stopped container) and is meant to alert Telegram on hard criteria. Measured 06/12: `$credFile = "C:\Users\jsboi\.env.secrets"` does not exist (secrets live in `C:\Users\jsboi\.hermes\.env.secrets`), so `Send-Tg` returns before sending and nothing is logged — **no Telegram alert is ever delivered**, while `Mark-Alert` still stamps `LastAlertAt` (`container-down`, `reviews`). Read those stamps as "criteria met", not "alert sent". Do not repair this during the po-2026 hold: a working send would report `container DOWN` on a loop for a container that is stopped on purpose.
 
 ### Cluster-tour global-post watchdog
 
