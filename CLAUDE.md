@@ -309,6 +309,8 @@ docker run -d --name hermes `
 
 ### Backup protocol
 
+**Do not use `hermes-backup.ps1` while the po-2026 hold lasts.** It stops the container **and then starts it again** (lines 23, 42 and 74), and the old `hermes` container must never be started again. Its tar also skips `.npm`, `logs`, `cache`, `*.pyc`, `sandboxes`, `backups` and `./C:`, so its archives (latest: `hermes-20261007-022736.tar.gz`) are partial. The complete copy of the volume is the raw archive below.
+
 **Auto-backup:** cont-init.d `012-roosync-backup` snapshots critical files on every boot (before restore). Stored in `/opt/data/backups/auto-YYYYMMDD-HHmmss.tar.gz` (max 3 rotated, ~20MB each).
 
 **Manual pre-rebuild backup:**
@@ -323,12 +325,24 @@ Stops container, tars full volume to `C:\Users\jsboi\hermes-backups\`, restarts 
 ```
 12 checks: gateway process, Telegram connected, config/env symlinks, model, MCPs, cron jobs, kanban writable, gh auth, MCP health.
 
+**Raw archive of the old volume (2026-12-06) — the reference copy for the po-2026 hold.** Made on the user's decision (relay of 06/12: « Q11 : oui, copie brute de l'ancien volume »): `C:\Users\jsboi\hermes-backups\hermes-20261206-092552.tar.zst` — 30,817,020,375 bytes (28.70 GiB), tar in PAX format + zstd, SHA-256 `3313a3b5d31d59638fa27bca2bf4dbb4e21d00d1d2c53e34010b7576595e063b`, no exclusion: 92,143 directories, 474,404 regular files (52.64 GiB of content), 246,868 hard links, 4,567 symlinks. Verified the same day: every member checked against an inventory taken before the copy, and the content of every regular file compared by SHA-256 with a new read of the source (817,982/817,982 members, 0 problem, 0 missing); two inventories of the volume (08:47Z and 10:35Z) are byte-identical. The volume was quiescent: its last write is 08:07:02Z, the collector's last run.
+
+Not carried, and what was measured: 3 sockets (no content); NTFS permissions (every entry: an unprotected DACL of inherited ACEs only, no explicit ACE); alternate data streams (none on 474,404 files); extended attributes other than owner, group and mode (none on 817,982 entries); creation and access times (not measured). The source volume stays in place and remains the reference for those. The archive holds the volume's secrets as they were: never commit, share or upload it. Tool, inventories, scan outputs and a `README.md` (re-verify and restore procedures) are in `C:\Users\jsboi\hermes-backups\hermes-20261206-092552-tools\`; the tool is kept there, not in this repository (machine-specific, below the CI code-health bar).
+
+Why the simple methods fail on this volume (measured 2026-12-06):
+- Windows `tar.exe` fails on every WSL symlink (« Cannot stat: Invalid argument », reparse tag `0xa000001d`) and **skips it**: an archive that looks complete and lacks 4,567 entries.
+- GNU tar run from WSL on `/mnt/c` is bound by the 9p mount: 0.69 MB/s here.
+- A native cold open is latency-bound by the antivirus (100 files/s alone, about 2,500 with 64 readers). A second read of the same files is 30 times faster and measures nothing: benchmark on files that were not read yet.
+- The stray directory the volume shows as `C:` is named `C` + U+F03A on NTFS (DrvFs keeps characters Win32 forbids in a private-use range). Windows cannot open `…\C:\…` but opens that real name, found in the listing of the parent; `dir /x` shows only `C`.
+- `/mnt/c` without the `metadata` option stores neither owners nor modes: restore into a Linux file system, not into a Windows drive.
+
 **Restore from backup:**
 ```powershell
 docker stop hermes
 docker run --rm -v C:\Users\jsboi\.hermes:C:\Users\jsboi\.hermes -v C:\Users\jsboi\hermes-backups:/backups alpine tar -xzf /backups/hermes-XXXXXX.tar.gz -C /opt/data/
 docker start hermes
 ```
+The last line starts the old container: never during the po-2026 hold. The raw archive above restores with `zstd -dc <archive> | tar -x -C <Linux target>` (see the tools folder's `README.md`).
 
 ### z.ai provider (CRITICAL)
 
@@ -362,6 +376,8 @@ Auth: `Authorization: Bearer ${MCP_AUTH_TOKEN}` from `.env.secrets`.
 
 ### Review activity (watchdog)
 
+**State (2026-12-06): PAUSED.** The task is disabled since 08:08:15Z — see "PAUSED" at the end of this section; the rest describes the guard as designed.
+
 **Why:** The pr-review cron (`c8559be3577c`, hourly at :23) can complete with `status=ok` yet post **zero reviews** — a silent failure (model/provider breakdown, gh-auth drift, rate-limit storm). Cron status does not reflect actual review output, so the business signal (reviews posted on GitHub) must be watched directly.
 
 **Watchdog:** `roosync-cluster/scripts/hermes-review-watchdog.ps1` runs every 30 min via Windows Scheduled Task `Hermes-Review-Watchdog` (off-minute :07/:37). It is an **independent observer** — reads `GH_TOKEN` + `TELEGRAM_BOT_TOKEN` from the host volume (`C:\Users\jsboi\.hermes\.env`) and queries the GitHub REST API directly (`Invoke-RestMethod`), so it alerts even when the Hermes container is down.
@@ -372,7 +388,9 @@ Auth: `Authorization: Bearer ${MCP_AUTH_TOKEN}` from `.env.secrets`.
 
 **Gotcha (fixed 2026-10-09) — only a DELIVERED alert may start the cooldown.** `$shouldAlert` was set *before* `Send-Telegram`, so a failed delivery still stamped `LastAlert` and suppressed the next 4h. Measured 08:07Z: the send timed out and the alert was silently lost. Retrying costs nothing since nothing reached Telegram.
 
-**Known blind spot (2026-12-05, NOT fixed) — the sample is the 20 newest open PRs.** `$MaxPrsPerRepo = 20` with `pulls?state=open&sort=created&direction=desc` means only the 20 most recently *created* open PRs per repo are inspected. Measured 05/12 23:37Z: `ALERT - no review in 4.6h … jsboige/CoursIA(open=20,lastBotReviewAmongOpenPrs=never)` while open PR #30567 carried a `clusterManager-Myia` review posted 23:04:54Z — 33 open PRs had been created since 17:37Z, so the sample held only PRs younger than the reviewed one. During a creation burst (or when reviewed PRs are merged at once) the sample carries no review and the guard false-alarms each time the 4h cooldown elapses; `open=20` and `26 open PR(s)` are sample sizes (151 open PRs in reality). Verify an alert against one recently reviewed PR before reading it as a review outage. Remedies tested and rejected: the repo Events feed (its latest 100 events covered ~15 min during the merge storm, review absent); sampling by `updated` (CI/bot re-stamps saturate it too). A review does bump the PR's `updated_at`, but more than 100 PRs moved within 4h, so per-PR review fetches are too costly. Pausing the guard is an open user question; a redesign belongs to whatever bot role returns to this lane.
+**Known blind spot (2026-12-05, NOT fixed) — the sample is the 20 newest open PRs.** `$MaxPrsPerRepo = 20` with `pulls?state=open&sort=created&direction=desc` means only the 20 most recently *created* open PRs per repo are inspected. Measured 05/12 23:37Z: `ALERT - no review in 4.6h … jsboige/CoursIA(open=20,lastBotReviewAmongOpenPrs=never)` while open PR #30567 carried a `clusterManager-Myia` review posted 23:04:54Z — 33 open PRs had been created since 17:37Z, so the sample held only PRs younger than the reviewed one. During a creation burst (or when reviewed PRs are merged at once) the sample carries no review and the guard false-alarms each time the 4h cooldown elapses; `open=20` and `26 open PR(s)` are sample sizes (151 open PRs in reality). Verify an alert against one recently reviewed PR before reading it as a review outage. Remedies tested and rejected: the repo Events feed (its latest 100 events covered ~15 min during the merge storm, review absent); sampling by `updated` (CI/bot re-stamps saturate it too). A review does bump the PR's `updated_at`, but more than 100 PRs moved within 4h, so per-PR review fetches are too costly. A redesign belongs to whatever bot role returns to this lane.
+
+**PAUSED (2026-12-06 08:08:15Z — not a fix).** On the user's decision (relayed by ai-01), task `Hermes-Review-Watchdog` is `Disabled` for as long as the po-2026 hold lasts; rollback: `Enable-ScheduledTask -TaskName Hermes-Review-Watchdog`. Every alert this guard delivered during the hold was false (05/12 05:37Z, 23:37Z; 06/12 04:07Z, 08:07Z — the last one a minute before the pause, while the ai-01 bot had reviewed #30709 at 06:35Z, #30711 at 07:19Z and #30599 at 07:44Z). No review is produced from this seat any more, so the guard has nothing valid to watch here. A disabled task still shows a NextRunTime: the proof that it does not run is an unchanged `LastRunTime` (08:07:01Z).
 
 **Related trap (same date):** the surveillance routine's check 4 used `gh api search/issues -f q=...` without `-X GET`. `-f` switches `gh api` to **POST** ("POST if any parameters were added"), and `POST /search/issues` returns **404 Not Found** — the check could never work. It also carried `sort:updated-desc` *inside* `q`, where it is parsed as a search term, narrowing the result to a single bogus match; `sort`/`order` are separate parameters.
 
@@ -383,6 +401,8 @@ Auth: `Authorization: Bearer ${MCP_AUTH_TOKEN}` from `.env.secrets`.
 ### Status collector — its Telegram alerts never leave this host
 
 `roosync-cluster/scripts/hermes-status-collector.ps1` (task `Hermes-Status-Collector`, every 30 min) writes `host-status.json` into the host volume, `docker cp`s it into the container (that succeeds on a stopped container) and is meant to alert Telegram on hard criteria. Measured 06/12: `$credFile = "C:\Users\jsboi\.env.secrets"` does not exist (secrets live in `C:\Users\jsboi\.hermes\.env.secrets`), so `Send-Tg` returns before sending and nothing is logged — **no Telegram alert is ever delivered**, while `Mark-Alert` still stamps `LastAlertAt` (`container-down`, `reviews`). Read those stamps as "criteria met", not "alert sent". Do not repair this during the po-2026 hold: a working send would report `container DOWN` on a loop for a container that is stopped on purpose.
+
+**PAUSED (2026-12-06 08:08:15Z, with the review guard — same user decision).** Task `Hermes-Status-Collector` is `Disabled`; rollback: `Enable-ScheduledTask -TaskName Hermes-Status-Collector`. Its last write in the old volume is `host-status\host-status.json` at 08:07:02Z: the volume has been quiescent since, which is what made the raw archive below meaningful. Re-enabling it before a new bot runs would reopen writes into the old volume every 30 minutes.
 
 ### Cluster-tour global-post watchdog
 
