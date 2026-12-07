@@ -31,6 +31,7 @@ Usage:
 import ast
 import asyncio
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1238,7 +1239,11 @@ async def rl_test_inference(
                 # Parse the output JSONL file
                 if output_file.exists():
                     # Read JSONL file (one JSON object per line = one step)
-                    with open(output_file, "r", encoding="utf-8-sig") as f:
+                    with io.StringIO(
+                        await asyncio.to_thread(
+                            output_file.read_text, encoding="utf-8-sig"
+                        )
+                    ) as f:
                         for line in f:
                             line = line.strip()
                             if not line:
