@@ -123,4 +123,31 @@ plan (personal assistant / isolated sandbox explorer), not in a surveillance fir
    `/opt/data/digestion-po-2026/pour-le-bot/`; the trigger belongs to the two-role plan.
 3. Reconcile the escalation-channel doctrines (above).
 
+## Slice 2 — the roosync reference notes (read 2026-12-07 23:55Z)
+
+Three of the thirty notes were read this fire — `dual-layer-failure.md` (20 KB),
+`freshness-check-and-liveness.md` (15 KB), `mcp-failure-decision-tree.md` (6.8 KB). Retained,
+because they hold lessons this seat can use:
+
+- **Only `tools/call` exercises the backend.** `initialize` and `tools/list` are proxy-level: a
+  27 KB `tools/list` next to a `tools/call` returning `isError:true` means "proxy alive, backend
+  broken", never "MCP down". Check 6 makes a real tool call for exactly this reason.
+- When `tools/call` fails, one `conversation_browser` call (SQLite only, no GDrive) splits
+  "GDrive/shared-state inaccessible" from "server process degraded" — the first is a mount issue,
+  the second needs a restart on the host.
+- A wedged bridge client is not a dead backend: the auto-retry countdown ("unreachable after N
+  failures, retrying in 58 s → 42 s → 22 s") never changes the result. Test the layer immediately
+  instead of retrying native tools.
+- Liveness ≠ reachability: a negative port sweep proves nothing about whether a host is up, and
+  each dashboard's `lastModified` measures a different agent (bot liveness on
+  cluster-coordination, agent liveness on its own workspace dashboard). Their thresholds: WARN 14 h,
+  ERROR 36 h.
+- The recorded anti-pattern (replayed twice in the notes): minutes spent retrying native tools,
+  then a `tools/list` test, then the report "MCP completely unreachable" — the report must name
+  the layer that failed.
+
+Not transferred: the po-2026-specific topology, the curl snippets that carry `[REDACTED]`
+placeholders, and the inbox-poll workflow (superseded by the live lane prompt). Twenty-seven notes
+remain unread — they are incident catalogues of the same classes.
+
 Lane: myia-ai-01:hermes-agent
