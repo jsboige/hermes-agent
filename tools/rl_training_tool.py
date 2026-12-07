@@ -31,6 +31,7 @@ Usage:
 import ast
 import asyncio
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -169,7 +170,7 @@ def _scan_environments() -> List[EnvironmentInfo]:
             continue
         
         try:
-            with open(py_file, "r", encoding="utf-8") as f:
+            with open(py_file, "r", encoding="utf-8-sig") as f:
                 tree = ast.parse(f.read())
             
             for node in ast.walk(tree):
@@ -335,7 +336,7 @@ async def _spawn_training_run(run_state: RunState, config_path: Path):
         # on run_state so _stop_training_run() can close it when done.
         api_log_file = open(api_log, "w", encoding="utf-8")  # closed by _stop_training_run
         run_state.api_log_file = api_log_file
-        run_state.api_process = subprocess.Popen(
+        run_state.api_process = await asyncio.to_thread(subprocess.Popen,
             ["run-api"],
             stdout=api_log_file,
             stderr=subprocess.STDOUT,
@@ -358,7 +359,7 @@ async def _spawn_training_run(run_state: RunState, config_path: Path):
         
         trainer_log_file = open(trainer_log, "w", encoding="utf-8")  # closed by _stop_training_run
         run_state.trainer_log_file = trainer_log_file
-        run_state.trainer_process = subprocess.Popen(
+        run_state.trainer_process = await asyncio.to_thread(subprocess.Popen,
             [sys.executable, "launch_training.py", "--config", str(config_path)],
             stdout=trainer_log_file,
             stderr=subprocess.STDOUT,
@@ -399,7 +400,7 @@ async def _spawn_training_run(run_state: RunState, config_path: Path):
         
         env_log_file = open(env_log, "w", encoding="utf-8")  # closed by _stop_training_run
         run_state.env_log_file = env_log_file
-        run_state.env_process = subprocess.Popen(
+        run_state.env_process = await asyncio.to_thread(subprocess.Popen,
             [sys.executable, str(env_info.file_path), "serve", "--config", str(config_path)],
             stdout=env_log_file,
             stderr=subprocess.STDOUT,
@@ -1238,7 +1239,11 @@ async def rl_test_inference(
                 # Parse the output JSONL file
                 if output_file.exists():
                     # Read JSONL file (one JSON object per line = one step)
-                    with open(output_file, "r", encoding="utf-8") as f:
+                    with io.StringIO(
+                        await asyncio.to_thread(
+                            output_file.read_text, encoding="utf-8-sig"
+                        )
+                    ) as f:
                         for line in f:
                             line = line.strip()
                             if not line:
