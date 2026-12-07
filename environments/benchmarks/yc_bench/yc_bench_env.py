@@ -392,9 +392,8 @@ class YCBenchEvalEnv(HermesAgentBaseEnv):
         """Verify yc-bench is installed and build the eval matrix."""
         # Verify yc-bench CLI is available
         try:
-            result = subprocess.run(
-                ["yc-bench", "--help"], capture_output=True, text=True, timeout=10
-            )
+            result = await asyncio.to_thread(subprocess.run, ["yc-bench", "--help"],
+                capture_output=True, text=True, timeout=10)
             if result.returncode != 0:
                 raise FileNotFoundError
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -521,8 +520,8 @@ class YCBenchEvalEnv(HermesAgentBaseEnv):
                 "--company-name", self.config.company_name,
                 "--horizon-years", str(horizon),
             ]
-            init_result = subprocess.run(
-                init_cmd, capture_output=True, text=True, timeout=30,
+            init_result = await asyncio.to_thread(
+                subprocess.run, init_cmd, capture_output=True, text=True, timeout=30,
             )
             if init_result.returncode != 0:
                 error_msg = (init_result.stderr or init_result.stdout).strip()
