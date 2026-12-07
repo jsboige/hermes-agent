@@ -32,7 +32,7 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
 
 1. **Conteneur** : `docker ps --filter name=hermes --format "{{.Names}} {{.Status}} {{.Image}}"` +
    `docker inspect hermes --format "{{.RestartCount}} restarts, started {{.State.StartedAt}}"`.
-   Image attendue `hermes-agent:ai-01`. Red flag : RestartCount > 3 ou pas « Up ».
+   Image attendue : celle du siège, `hermes-agent:sync-20261203` (cf. `roosync-cluster/docs/upstream-sync-2026-12-03.md`). Red flag : RestartCount > 3 ou pas « Up ».
    Le boot rejoue `C:\Users\MYIA\.hermes\restore-config.sh` (copie volume) : elle doit être identique à
    `roosync-cluster/scripts/hermes-restore-config.sh` (`cmp` après `tr -d '\r'`). Le 15/10 elle avait un jour de
    retard (sans le correctif du login gh stocké `76da7974f1`) — inoffensif tant que le volume garde son
