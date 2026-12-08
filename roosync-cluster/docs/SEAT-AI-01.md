@@ -170,7 +170,13 @@ reported only as measured (its signed posts or observed fires).
   boot silently deleted an end-of-file copy of this block (bot unprotected ~2.6 h). The earlier claim
   "restore-config.sh never touches `agent:`" was wrong in effect.
 
-## Known seat defect — RooSync identity behind the proxy
+## Known seat defect — RooSync identity behind the proxy (FIXED 2026-10-19 — kept as history)
+
+**Fixed 2026-10-19** by roo-extensions: `ROOSYNC_TRUSTED_CALLER_IDS=myia-po-2026,myia-ai-01:hermes-agent`
+deployed, and `as:` added to the notebook-audit prompt (inbox step + C5 send); the first C5 DM signed
+`hermes-agent` proved it (cycle 142). Since then the bot's inbox-poll reads BOTH inboxes (`hermes-agent`
+with `as:`, the machine copy `roo-extensions` without) and marks them read — measured 2026-12-08 06:15Z.
+The routine's "read the seat inbox by date" rule exists because of that. Original text:
 
 Through mcp-remote → the ai-01 sparfenyuk proxy, the roo-state-manager process answers as its own identity
 (`myia-ai-01:roo-extensions`). Measured 2026-10-16: the bot's `roosync_messages inbox` returned that lane's 860
