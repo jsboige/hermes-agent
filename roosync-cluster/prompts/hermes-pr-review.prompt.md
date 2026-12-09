@@ -69,6 +69,7 @@ print("posted=%s reason=%s sha=%s observed=%s" % (r.posted, r.reason, r.commit_i
 '
 ```
 SHORTSHA (7+) accepte, resolu en OID complet avant l'envoi. Lis la ligne rendue : `reason=posted` -> relis la review live (state = event voulu, derniere ligne du corps = marqueur `[Hermes hermes-pr-review, cycle :XX DD/MM, host myia-ai-01, sig=8hex]`, corps sans `@`) ; `reason=skipped_duplicate` -> PR en Skipped ; `reason=refused_account` ou `error` -> POST non parti, NE JAMAIS retester en `gh api -X POST` brut (le fail-closed est le but) : consigne la raison dans le bilan du run. Le POST manuel `gh api -X POST .../reviews` reste INTERDIT (jamais `--input` avec `-f` ; jamais `-f body=@` qui poste le litteral).
+**PREMIERE LIGNE = MARQUEUR DE LANE (garde de dedup inter-lanes, mesuree 09/12)** : le corps commence OBLIGATOIREMENT par `[Hermes]` — par exemple `[Hermes] Review …` ou `[Hermes] VERDICT: CONCERNS …`. Le marqueur signe en FIN de corps reste ; il ne remplace pas celui-ci. Raison mesuree : NanoClaw dedup sur les PREFIXES de corps ; une review partie avec `VERDICT: CONCERNS` en 1re ligne (CoursIA #31248, 09/12 04:26:39Z) lui etait invisible et la PR aurait ete re-scannee, voire re-revue. Notre predicat d'attribution lit aussi cette 1re ligne.
 
 
 ## DIRECTIVE PRESENCE-CHAT 2026-06-26

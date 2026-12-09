@@ -180,8 +180,9 @@ partager le jeton de production à deux instances.
   déployé ; le mode d'accès (compte, API, réseau autorisé) est un intrant user au moment de l'étape 5, non
   bloquant avant.
 - **Restriction d'outils par job** : mécanisme lu dans le code (`cron/scheduler.py: _resolve_cron_enabled_toolsets`,
-  `tools/toolsets.py: TOOLSETS`), **jamais encore observé sur un run** de ce siège — première observation attendue
-  au run de digestion (outils du job et transcript de la session).
+  `tools/toolsets.py: TOOLSETS`) **et observé sur deux runs** (étape A 09/12 00:20→00:33Z, étape B 01:41→01:51Z :
+  seuls `read_file`/`search_files`/`write_file`, aucun MCP ni terminal ni skills) ; la preuve d'attribution est le
+  comptage par SESSION dans `agent.log`. Détail en §5.
 - **Capacité courriel** : la catégorie de compétence `email` existe dans le volume du bot (`himalaya`, tri de
   boîte) ; aucun envoi ni réception n'a été testé ; aucun identifiant de messagerie n'est posé par ce siège à ma
   connaissance (non mesuré : je ne lis pas les fichiers de secrets).

@@ -14,14 +14,20 @@
 # -CheckOnly runs only the source-token pre-check (use it right after a BotFather rotation,
 # before asking for an application window).
 #
+# -ExpectedUsername (default MyIAHermesBot): a token that ANSWERS is not enough - a valid token
+# belonging to ANOTHER bot passes every ok=true check and would silently put production on the
+# wrong bot (po-2026 review 2026-12-09, remark 1). Every check compares the username Telegram
+# returns with this value, and PASS always prints the username OBSERVED, never a constant.
+#
 # Rollback note (po-2026 review 2026-12-08, objection 2): after a BotFather REVOCATION the
 # previous value is dead - restoring it is not a rollback. The real way back is a re-rotation.
 #
 # Context: Q8 arbitration of 2026-12-06 (relayed verbatim "Ok pour recycler le jeton");
 # the old po-2026 volume's token was redacted on 2026-12-07, so this seat is the only
 # holder of the live token.
-param([switch]$Apply, [switch]$CheckOnly)
+param([switch]$Apply, [switch]$CheckOnly, [string]$ExpectedUsername = 'MyIAHermesBot')
 $ErrorActionPreference = 'Stop'
+$script:ObservedUsername = $null
 $RepoRoot = (Resolve-Path (Join-Path (Join-Path $PSScriptRoot '..') '..')).Path
 $SecretsFile = Join-Path $RepoRoot 'roosync-cluster\config\.env.secrets'
 $VolumeSecrets = 'C:\Users\MYIA\.hermes\.env.secrets'
@@ -38,16 +44,24 @@ function Get-TokenValue([string]$path) {
 }
 
 function Test-Token([string]$tok) {
-    # getMe from the HOST with a candidate value; returns $true only on ok=true.
+    # getMe from the HOST with a candidate value; returns $true only on ok=true AND a username
+    # equal to $ExpectedUsername (a live token of another bot must never read as PASS).
     # Never prints the value; any echo of it in an error message is redacted.
     if (-not $tok) { return $false }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
     try {
         $r = Invoke-RestMethod -Uri ('https://api.telegram.org/bot' + $tok + '/getMe') -TimeoutSec 20
-        'getMe: ok=' + $r.ok + ' username=' + $r.result.username
-        return [bool]$r.ok
+        $u = [string]$r.result.username
+        $script:ObservedUsername = $u
+        Write-Host ('getMe: ok=' + $r.ok + ' username=' + $u + ' expected=' + $ExpectedUsername)
+        if (-not $r.ok) { return $false }
+        if ($u -ne $ExpectedUsername) {
+            Write-Host "getMe: USERNAME MISMATCH - this token belongs to @$u, expected @$ExpectedUsername. Not accepted."
+            return $false
+        }
+        return $true
     } catch {
-        ('getMe FAILED: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -replace [regex]::Escape($tok), '***'
+        Write-Host (('getMe FAILED: ' + $_.Exception.GetType().Name + ': ' + $_.Exception.Message) -replace [regex]::Escape($tok), '***')
         return $false
     }
 }
@@ -58,9 +72,9 @@ if (-not $src) { Write-Error "No $key line in $SecretsFile (the value is never p
 "source ($SecretsFile): present=$([bool]$src) length=$($src.Length)"
 "volume ($VolumeSecrets): present=$([bool]$vol) length=$($vol.Length)"
 if ($CheckOnly) {
-    "CHECK: does the SOURCE token answer on Telegram? (nothing written)"
-    if (Test-Token $src) { "RESULT: PASS - the source token answers on Telegram."; exit 0 }
-    "RESULT: FAIL - the source token does not answer. Nothing was written; the bot keeps polling with its current token."
+    "CHECK: does the SOURCE token answer on Telegram AS @${ExpectedUsername} (nothing written)"
+    if (Test-Token $src) { "RESULT: PASS - the source token answers as @$($script:ObservedUsername) (expected @$ExpectedUsername)."; exit 0 }
+    "RESULT: FAIL - the source token does not answer as @$ExpectedUsername (observed: @$($script:ObservedUsername)). Nothing was written; the bot keeps polling with its current token."
     exit 1
 }
 $same = ($src -ceq $vol)
@@ -74,9 +88,9 @@ if (-not $Apply) {
     exit 0
 }
 
-"pre-check: does the SOURCE token answer on Telegram? (the container is not touched yet)"
+"pre-check: does the SOURCE token answer on Telegram as @${ExpectedUsername} (the container is not touched yet)"
 if (-not (Test-Token $src)) {
-    "RESULT: FAIL (pre-check) - Telegram does not answer the SOURCE value in $SecretsFile. The container was NOT touched and the bot keeps polling with its current token."
+    "RESULT: FAIL (pre-check) - Telegram does not answer the SOURCE value in $SecretsFile as @$ExpectedUsername (observed: @$($script:ObservedUsername)). The container was NOT touched and the bot keeps polling with its current token."
     "Fix the source value (BotFather -> /mybots -> API Token shows the CURRENT token; regenerate only if you mean to) and run this script again."
     exit 1
 }
@@ -99,13 +113,17 @@ for ($i = 1; $i -le 6; $i++) {
     Start-Sleep -Seconds 15
     $out = $py | docker exec -u hermes -e HOME=/opt/data -i hermes sh -c 'set -a; . /opt/data/.env; set +a; /opt/hermes/.venv/bin/python -'
     "attempt $i : $out"
-    if ($out -match 'ok True') { $verdict = 'PASS'; break }
+    if ($out -match 'ok True username (\S+)') {
+        $script:ObservedUsername = $Matches[1]
+        if ($Matches[1] -eq $ExpectedUsername) { $verdict = 'PASS'; break }
+        "attempt $i : USERNAME MISMATCH - the container answers as @$($Matches[1]), expected @$ExpectedUsername. Still failing."
+    }
 }
 if ($verdict -eq 'PASS') {
-    "RESULT: PASS - the new token answers on Telegram (@MyIAHermesBot)."
+    "RESULT: PASS - the new token answers on Telegram as @$($script:ObservedUsername) (expected @$ExpectedUsername)."
     exit 0
 }
-"RESULT: FAIL - hermes-restore.ps1 has already copied the SOURCE value and the container does not answer with it; the bot is NOT polling until a valid token is applied."
+"RESULT: FAIL - hermes-restore.ps1 has already copied the SOURCE value and the container does not answer with it as @$ExpectedUsername (observed: @$($script:ObservedUsername)); the bot is NOT polling until a valid token is applied."
 "After a BotFather REVOCATION the previous value is dead: do not restore it. Copy the current token from BotFather into $SecretsFile and run this script again (the pre-check will refuse a dead value before touching the container)."
 "If the previous value was never revoked (a local edit only), restoring it in $SecretsFile and re-running is a valid fallback."
 exit 1
