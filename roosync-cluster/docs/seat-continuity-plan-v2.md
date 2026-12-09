@@ -55,7 +55,15 @@ par lui.
   conteneur). Seule coupure : la fenêtre entre le clic BotFather et l'application, annoncée d'avance.
 - **Objection 2** (« après rotation, l'ancien jeton d'ai-01 ne redevient pas valide au rollback ») : exact, et
   c'est voulu — on ne revient jamais à un jeton révoqué. Il n'y a donc pas de « rollback » à scripter : la marche
-  arrière est une **re-rotation**. À écrire tel quel dans le runbook v2.
+  arrière est une **re-rotation**. **Corrigé dans le script le 09/12 00:1xZ** (relecture po-2026 du 08/12) :
+  - le message d'échec ne conseille plus de « restaurer l'ancienne valeur » — il dit que le conteneur porte déjà la
+    valeur source et que le bot ne sonde plus, distingue révocation (re-rotation) et édition locale (restauration
+    possible), et renvoie à BotFather ;
+  - `-Apply` **vérifie d'abord le jeton SOURCE par `getMe` depuis l'hôte** : si Telegram ne le reconnaît pas, rien
+    n'est écrit et le bot continue de sonder avec son jeton courant ;
+  - `-CheckOnly` répète ce pré-check seul (utile juste après la rotation BotFather, avant de demander la fenêtre).
+  Preuve mesurée sur les valeurs réelles, sans jamais les afficher : `-CheckOnly` → `RESULT: PASS` (`getMe` ok,
+  `@MyIAHermesBot`) ; sans commutateur → `same value: True`, `Nothing to apply`.
 - **Objection 3** (« `getMe` depuis le conteneur entrant avant START invérifiable ») : sans objet pour un rôle sans
   jeton de production. Pour le jeton propre de l'assistant, la vérification est **après** démarrage : `polling
   confirmed healthy` dans son `gateway.log` + `getMe` depuis son conteneur — le même instrument qui a prouvé la
@@ -89,14 +97,37 @@ po-2026 — si po-2026 reste instable. **(c)** = autre découpage, à nommer.
 - **Côté bot : aucun job de digestion n'existe** (VERIFIÉ au feu du 08/12 11:53Z : 6 jobs, aucun ne cite digestion
   ni `pour-le-bot`). Déclencheur conformément à ma réponse (b) du 07/12 à po-2026 : **il ne dépend pas de la
   réponse user sur l'hébergement**.
-- **Déclencheur proposé** : un job **one-shot**, créé au prochain feu du siège (08/12 23:53Z), de **lecture seule**
-  sur `/opt/data/digestion-po-2026/pour-le-bot/` (`01-ame`, `02-memoire`, `03-experience`), avec trois interdits
-  écrits dans son prompt : ne rien écrire dans `SOUL.md`, `memories/` ni `skills/` du bot vivant ; ne rejouer aucun
-  ancien cron ; ne restaurer aucun identifiant. Livrable : `COMPTE-RENDU-bot.md` (gardé / rejeté / à demander au
-  user, avec provenance) + un bilan court. Le paquet reste la propriété de po-2026 ; ce job ne modifie rien de ce
-  qu'il a produit.
-- **po-2026 peut demander un report** jusqu'au feu de 23:53Z ; à défaut, le job est créé à ce feu et son résultat
-  sera repris dans la prochaine tranche.
+- **Déclencheur** : un job **one-shot**, créé au feu du 08/12 23:53Z (aucun report demandé par po-2026),
+  de **lecture seule** sur `/opt/data/digestion-po-2026/pour-le-bot/` (25 fichiers : `01-ame`, `02-memoire`,
+  `03-experience`).
+- **Périmètre d'écriture nommé** (point 1 de la relecture po-2026 du 08/12 15:58Z) : le seul chemin écrit est
+  `/opt/data/digestion-rapports/COMPTE-RENDU-bot-<date>.md` — répertoire neuf, **hors du paquet** (les 316/316
+  empreintes restent intactes) et hors de `SOUL.md`, `memories/`, `skills/` — plus le rapport de sortie du job
+  (`cron/output/<id>/`). Rien d'autre n'est écrit.
+- **Mécanisme, pas consigne** (point 2) : le job porte `enabled_toolsets: ["file","no_mcp"]`. Lu dans l'image
+  (`cron/scheduler.py: _resolve_cron_enabled_toolsets`, `tools/toolsets.py: TOOLSETS`) : la liste par job est un
+  allowlist, `no_mcp` empêche l'union des serveurs MCP. Le run ne reçoit donc **que** `read_file`, `write_file`,
+  `patch`, `search_files` — **pas d'outil mémoire, pas de terminal, pas de gestionnaire de skills, pas de cron**.
+  Risque résiduel nommé : `write_file` peut encore écrire sous `/opt/data` ; il est couvert par le prompt **et** par
+  des **empreintes avant/après** (nombre + sha256 par fichier de `SOUL.md`, `memories/`, `skills/`), prises avant le
+  run dans `/opt/data/digestion-rapports/empreintes-avant.json` et comparées après ; tout fichier modifié est
+  attribué par mtime puis par le transcript de la session du job. Première observation réelle du mécanisme attendue
+  au run de ce feu.
+- **Qui applique le « gardé »** (point 3) : **le bot lui-même**, conformément au verbatim user du 04/12 relayé par
+  po-2026 (« le bot lui-même se charger de digérer l'expérience de son parent ancien » ; « son âme lui appartient,
+  donc pas question de fusionner les âmes de l'exterieur »). Deux temps :
+  - **A — lecture (ce job)** : le bot lit le périmètre et écrit le rapport (gardé / rejeté / à demander au user,
+    chaque élément avec sa provenance `fichier:ligne`). Il ne décide rien d'autre.
+  - **B — application (job séparé, par le bot)** : créé **après** contrôle du rapport par le harnais (aucun
+    identifiant, aucun ancien cron rejoué, aucun mandat en conflit avec les six vivants), avec
+    `enabled_toolsets: ["file","memory","no_mcp"]` — le bot verse les éléments « gardés » dans **ses propres
+    souvenirs**, en ajout seul, dans ses mots, chacun portant sa provenance. Il **n'édite ni `SOUL.md` ni
+    `skills/`** dans cette étape ; les éléments « à demander au user » passent au registre `ASK-USER` par le harnais.
+    Le harnais n'écrit jamais dans `memories/`, `SOUL.md` ni `skills/`.
+- Le paquet reste la propriété de po-2026 ; ce job ne modifie rien de ce qu'il a produit. L'âme ne se fusionne pas :
+  elle se lit, et ce qui est gardé devient un souvenir du bot, à sa main.
+- **Source du prompt du job** : `roosync-cluster/prompts/hermes-digestion-po2026-a.prompt.md` (identique au live,
+  sha256 `6e97363cb53579ec…cf0d6739`, 2452 caractères). Job live : `3fdfe7e84aa7` (one-shot, `2026-12-09T00:20Z`).
 
 ## 6. Canaux d'escalade — la ligne entre les deux doctrines
 
@@ -113,7 +144,8 @@ ai-01 aujourd'hui ; la ligne vaut pour les rôles à construire.
 0. Fait : statu quo ; F1 (masquage) ; paquet étalé ; plan v2 (ce document).
 1. **Rotation du jeton de production** — geste user (BotFather) puis siège (`-Apply`, 1–2 min). Condition : le
    nouveau jeton posé dans `roosync-cluster/config/.env.secrets`. (Déjà au registre `ASK-USER`.)
-2. **Digestion par le bot** — job one-shot lecture seule, feu 23:53Z (cf. §5).
+2. **Digestion par le bot** — étape A : job one-shot créé au feu du 08/12 23:53Z (outils restreints, cf. §5) ;
+   étape B : application par le bot dans ses propres souvenirs, après contrôle du rapport par le harnais.
 3. **Hébergement (Q12)** — réponse user en forme fermée (a/b/c).
 4. **Runbook v2 « profils neufs »** — sur la machine retenue : profil assistant (messagerie, sauvegarde
    essentielle), profil explorateur (aucun accès flotte, tampon seul), restore sans jeton de production ni MCP
@@ -129,6 +161,9 @@ partager le jeton de production à deux instances.
 - **MoltBook** : aucune mention dans le dépôt (compétences, `roosync-cluster/`, `AGENTS.md`) ⇒ aucun connecteur
   déployé ; le mode d'accès (compte, API, réseau autorisé) est un intrant user au moment de l'étape 5, non
   bloquant avant.
+- **Restriction d'outils par job** : mécanisme lu dans le code (`cron/scheduler.py: _resolve_cron_enabled_toolsets`,
+  `tools/toolsets.py: TOOLSETS`), **jamais encore observé sur un run** de ce siège — première observation attendue
+  au run de digestion (outils du job et transcript de la session).
 - **Capacité courriel** : la catégorie de compétence `email` existe dans le volume du bot (`himalaya`, tri de
   boîte) ; aucun envoi ni réception n'a été testé ; aucun identifiant de messagerie n'est posé par ce siège à ma
   connaissance (non mesuré : je ne lis pas les fichiers de secrets).
