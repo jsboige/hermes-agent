@@ -142,6 +142,9 @@ po-2026 — si po-2026 reste instable. **(c)** = autre découpage, à nommer.
   elle se lit, et ce qui est gardé devient un souvenir du bot, à sa main.
 - **Source du prompt du job** : `roosync-cluster/prompts/hermes-digestion-po2026-a.prompt.md` (identique au live,
   sha256 `6e97363cb53579ec…cf0d6739`, 2452 caractères). Job live : `3fdfe7e84aa7` (one-shot, `2026-12-09T00:20Z`).
+- **Étape B, live** : job `07923b29b9ba` (one-shot, `2026-12-09T01:41Z`, `["file","no_mcp"]`, `deliver: local`),
+  prompt `roosync-cluster/prompts/hermes-digestion-po2026-b.prompt.md` (2725 caractères, sha256 `6ee98531aebacbcf…`).
+  Il lit le rapport A **et** les fichiers de mémoire/âme du bot, et n'écrit que le ledger des **deltas**.
 
 ## 6. Canaux d'escalade — la ligne entre les deux doctrines
 
