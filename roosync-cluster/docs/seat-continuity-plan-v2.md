@@ -111,19 +111,33 @@ po-2026 — si po-2026 reste instable. **(c)** = autre découpage, à nommer.
   Risque résiduel nommé : `write_file` peut encore écrire sous `/opt/data` ; il est couvert par le prompt **et** par
   des **empreintes avant/après** (nombre + sha256 par fichier de `SOUL.md`, `memories/`, `skills/`), prises avant le
   run dans `/opt/data/digestion-rapports/empreintes-avant.json` et comparées après ; tout fichier modifié est
-  attribué par mtime puis par le transcript de la session du job. Première observation réelle du mécanisme attendue
-  au run de ce feu.
+  attribué par mtime puis par le transcript de la session du job.
+  **Observation réelle (run du 09/12 00:20:39 → 00:33:16Z, VERIFIÉ)** : la session du job
+  (`local-b8d82e46…`) n'a appelé que `read_file`, `search_files` et **un seul** `write_file` (le rapport), quand
+  trois autres sessions du même intervalle appelaient `terminal`, `execute_code`, `skill_view` et les outils MCP —
+  l'allowlist tient donc aussi face à un process où les 37 outils MCP sont chargés. Job `completed`, `last_status:
+  ok`, `repeat.completed: 1`, `delivery_outcome: suppressed` (`deliver: local`). Empreintes : `SOUL.md` et
+  `memories/` **inchangés** (sha256 identiques) ; `skills/` diffère par `.usage.json` (compteur d'usage, écrit à
+  00:26:18 par le `skill_view` d'une autre session) et par `audit/coursia-notebook-audit/SKILL.md` (mtime 00:05:39,
+  **avant** le début du run) ⇒ **aucun fichier de compétence écrit par le job**. Paquet : `sha256sum -c` **316/316
+  OK**. Rapport : 39 200 o, 95 constats (86 gardés, 7 rejetés, 2 « à demander ») + 8 questions en forme fermée,
+  provenance `fichier:ligne` sur chaque élément, §4 « identifiants observés » sans aucune valeur recopiée.
 - **Qui applique le « gardé »** (point 3) : **le bot lui-même**, conformément au verbatim user du 04/12 relayé par
   po-2026 (« le bot lui-même se charger de digérer l'expérience de son parent ancien » ; « son âme lui appartient,
   donc pas question de fusionner les âmes de l'exterieur »). Deux temps :
   - **A — lecture (ce job)** : le bot lit le périmètre et écrit le rapport (gardé / rejeté / à demander au user,
     chaque élément avec sa provenance `fichier:ligne`). Il ne décide rien d'autre.
-  - **B — application (job séparé, par le bot)** : créé **après** contrôle du rapport par le harnais (aucun
-    identifiant, aucun ancien cron rejoué, aucun mandat en conflit avec les six vivants), avec
-    `enabled_toolsets: ["file","memory","no_mcp"]` — le bot verse les éléments « gardés » dans **ses propres
-    souvenirs**, en ajout seul, dans ses mots, chacun portant sa provenance. Il **n'édite ni `SOUL.md` ni
-    `skills/`** dans cette étape ; les éléments « à demander au user » passent au registre `ASK-USER` par le harnais.
-    Le harnais n'écrit jamais dans `memories/`, `SOUL.md` ni `skills/`.
+  - **B — application (job séparé, par le bot)** : créé **après** contrôle du rapport par le harnais (fait le 09/12 :
+    aucun identifiant recopié, aucun ancien cron proposé au rejeu, aucun mandat en conflit avec les six vivants).
+    **Révision assumée du 09/12** : l'étape B écrit un **ledger** (`/opt/data/digestion-rapports/LEDGER-absorption.md`),
+    pas la mémoire — `enabled_toolsets: ["file","no_mcp"]` comme A. Raison mesurée : la mémoire du bot est déjà à
+    ~93 % (constat `MEM-28` : un `add` sur mémoire saturée échoue **sans bruit**) et le bot lui-même a porté la
+    question (Q6 du rapport) ; y verser 86 éléments d'un coup produirait une consolidation perdante ou un silence.
+    Le ledger est **additif, réversible, hors `memories/`** : il ne contient que les **deltas** (ce que le bot n'a
+    déjà ni dans `MEMORY.md` ni dans `SOUL.md`), un par ligne, dans ses mots, avec provenance. La promotion en
+    mémoire devient l'**étape C** — par batch, à la main du bot, une fois Q6 arbitrée ; le harnais n'écrit jamais
+    dans `memories/`, `SOUL.md` ni `skills/`. Les éléments « à demander au user » passent au registre `ASK-USER`
+    par le harnais.
 - Le paquet reste la propriété de po-2026 ; ce job ne modifie rien de ce qu'il a produit. L'âme ne se fusionne pas :
   elle se lit, et ce qui est gardé devient un souvenir du bot, à sa main.
 - **Source du prompt du job** : `roosync-cluster/prompts/hermes-digestion-po2026-a.prompt.md` (identique au live,
@@ -144,8 +158,9 @@ ai-01 aujourd'hui ; la ligne vaut pour les rôles à construire.
 0. Fait : statu quo ; F1 (masquage) ; paquet étalé ; plan v2 (ce document).
 1. **Rotation du jeton de production** — geste user (BotFather) puis siège (`-Apply`, 1–2 min). Condition : le
    nouveau jeton posé dans `roosync-cluster/config/.env.secrets`. (Déjà au registre `ASK-USER`.)
-2. **Digestion par le bot** — étape A : job one-shot créé au feu du 08/12 23:53Z (outils restreints, cf. §5) ;
-   étape B : application par le bot dans ses propres souvenirs, après contrôle du rapport par le harnais.
+2. **Digestion par le bot** — étape A faite (job `3fdfe7e84aa7`, run 09/12 00:20→00:33Z, rapport vérifié par
+   le harnais) ; étape B = ledger des deltas par le bot (outils fichier seuls), étape C = promotion en mémoire par
+   batch après arbitrage de Q6 (cf. §5).
 3. **Hébergement (Q12)** — réponse user en forme fermée (a/b/c).
 4. **Runbook v2 « profils neufs »** — sur la machine retenue : profil assistant (messagerie, sauvegarde
    essentielle), profil explorateur (aucun accès flotte, tampon seul), restore sans jeton de production ni MCP
