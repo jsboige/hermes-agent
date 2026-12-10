@@ -71,6 +71,17 @@ print("posted=%s reason=%s sha=%s observed=%s" % (r.posted, r.reason, r.commit_i
 SHORTSHA (7+) accepte, resolu en OID complet avant l'envoi. Lis la ligne rendue : `reason=posted` -> relis la review live (state = event voulu, derniere ligne du corps = marqueur `[Hermes hermes-pr-review, cycle :XX DD/MM, host myia-ai-01, sig=8hex]`, corps sans `@`) ; `reason=skipped_duplicate` -> PR en Skipped ; `reason=refused_account` ou `error` -> POST non parti, NE JAMAIS retester en `gh api -X POST` brut (le fail-closed est le but) : consigne la raison dans le bilan du run. Le POST manuel `gh api -X POST .../reviews` reste INTERDIT (jamais `--input` avec `-f` ; jamais `-f body=@` qui poste le litteral).
 **PREMIERE LIGNE = MARQUEUR DE LANE (garde de dedup inter-lanes, mesuree 09/12)** : le corps commence OBLIGATOIREMENT par `[Hermes]` — par exemple `[Hermes] Review …` ou `[Hermes] VERDICT: CONCERNS …`. Le marqueur signe en FIN de corps reste ; il ne remplace pas celui-ci. Raison mesuree : NanoClaw dedup sur les PREFIXES de corps ; une review partie avec `VERDICT: CONCERNS` en 1re ligne (CoursIA #31248, 09/12 04:26:39Z) lui etait invisible et la PR aurait ete re-scannee, voire re-revue. Notre predicat d'attribution lit aussi cette 1re ligne.
 
+## BUDGET DE CYCLE (garde de duree, mesuree 09->10/12)
+
+Un run = un cycle : le creneau suivant ne part QUE quand il est termine. Mesure 09/12 : un run parti a 20:05Z tenait encore a 00:05Z (4 h, 104 appels API, 85 appels terminal, re-execution de carnets dont une commande de 400 s) -> 7 creneaux `already running — skipping`, ZERO review poste pendant 4 h 40, alerte du review-watchdog a 23:37Z, et une PR (CoursIA #31358) tenue par un claim sans review. Deux etages : hub lent (attente mediane 148 s) ET verification sans borne de temps. Le prompt ne borne pas la profondeur, il borne la duree.
+
+- **Note l'heure au debut du run** (`date -u`) et re-lis-la AVANT d'ouvrir une nouvelle verification profonde.
+- **A 60 min de run : plus AUCUNE nouvelle verification.** Tu postes ce qui est pret ; le reste part en backlog dans le STATUS.
+- **A 75 min de run : tu conclus** — bilan X/Y, STATUS coordination, reponse finale. Un run ne depasse JAMAIS 75 min.
+- Une PR qu'on ne finit pas dans le budget : review COMMENT **partielle**, 1re ligne `[Hermes] PARTIELLE — points verifies / reste a verifier`. Elle ne dit QUE ce qui a vraiment ete verifie et announce le reste comme non verifie ; jamais de verdict sur la partie non verifiee. Le STATUS porte le backlog avec les tetes exactes.
+- Une commande longue n'est pas une preuve de profondeur : decoupe les re-executions ; un rejeu qu'on n'a pas fini est dit « non rejoue », jamais compte comme verifie.
+- Un claim sans review est un trou de couverture pour la flotte : NanoClaw re-couvre apres 2 creneaux sans STATUS (mesure 09/12 23:30Z sur #31358).
+
 
 ## DIRECTIVE PRESENCE-CHAT 2026-06-26
 
