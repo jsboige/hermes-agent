@@ -160,7 +160,14 @@ $SearchDumpMinHits = 3
 # pr-review reports: 48 say posted/postées/publiées; the 3rd non-conforming one
 # (2026-11-05 01:38) says "reviews postées" — hence the French forms.
 # Extending to another lane requires measuring THAT lane's contract first.
-$PrReviewContractPattern = '(?i)\d+\s*/\s*\d+\s+reviews?\s+(?:posted|post[ée]es?|publi[ée]es?|[ée]mises?|envoy[ée]es?)'
+# 2026-12-10 11:31Z: a DELIVERED run (review 6278550498 posted 11:05:36Z) wrote
+# "1/1 revues publiées" — the French noun "revue", not "review" — and was flagged
+# TRUNCATED-REASONING + Telegram-alerted at 11:41Z for work that was not lost. A
+# second delivered run (2026-12-09 02:22Z, flagged 02:41Z) says "2/5 avis publiés":
+# the noun "avis" AND the masculine participle "publiés", where the verb set only
+# knew the feminine "publiées". The bilan wording is an output format the model may
+# re-word: assert on it, never assume.
+$PrReviewContractPattern = '(?i)\d+\s*/\s*\d+\s+(?:reviews?|revues?|avis)\s+(?:posted|post[ée]e?s?|publi[ée]e?s?|[ée]mise?s?|envoy[ée]e?s?)'
 $TruncatedMinChars = 300
 
 # --- helpers ---
