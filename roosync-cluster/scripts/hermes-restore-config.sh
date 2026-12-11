@@ -469,13 +469,22 @@ for job in data.get('jobs', []):
         job['schedule'] = {'kind': 'cron', 'expr': sched, 'display': sched}
     if job.get('repeat') == 'forever':
         job['repeat'] = None
-    # Remove toolset restrictions — cluster crons need full access
-    if 'enabled_toolsets' in job:
+    # Remove toolset restrictions — cluster crons need full access. A ONE-SHOT's allowlist is
+    # deliberate (an operator guard: the digestion jobs run with ["file","no_mcp"] — no terminal,
+    # no MCP), so it is kept. Measured 2026-12-11: the unconditional delete had stripped it.
+    _sched = job.get('schedule') if isinstance(job.get('schedule'), dict) else {}
+    _is_once = _sched.get('kind') == 'once'
+    _repeat = job.get('repeat') if isinstance(job.get('repeat'), dict) else {}
+    _spent = _is_once and isinstance(_repeat.get('times'), int) and _repeat.get('completed', 0) >= _repeat['times']
+    if 'enabled_toolsets' in job and not _is_once:
         del job['enabled_toolsets']
     # Re-enable paused jobs — except an explicit operator hold (paused_reason
     # prefixed 'operator-hold:'), which only the operator lifts. This script runs
     # on every boot, so without the exception a deliberate hold dies at restart.
-    if job.get('enabled') is False and not str(job.get('paused_reason') or '').startswith('operator-hold:'):
+    # A SPENT one-shot (repeat limit reached) is left as the scheduler wrote it: re-enabling it
+    # at every boot flipped two finished digestion jobs back to enabled+scheduled
+    # (measured 2026-12-11 00:14Z; only cron.jobs.claim_dispatch kept them from re-running).
+    if job.get('enabled') is False and not _spent and not str(job.get('paused_reason') or '').startswith('operator-hold:'):
         job['enabled'] = True
         job.pop('paused_at', None)
         job.pop('paused_reason', None)
