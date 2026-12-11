@@ -75,7 +75,9 @@
 
     Alert behaviour: EVERY failure is written to the log (full instrumentation,
     the rate is the data); Telegram alerts are aggregated per run and rate-
-    limited by a state-file cooldown so a burst does not become spam.
+    limited by a state-file cooldown so a burst does not become spam. The
+    cooldown is PER FAILURE FAMILY (reason), not global: a family already
+    delivered inside the window waits, any other family is alerted.
 
     File tracking: already-reported files are remembered in the state file, so
     a failure alerts once, not once per tick. Only files modified within
@@ -102,7 +104,7 @@ param(
     [int]$MinChars = 100,
     # Only inspect reports modified this recently.
     [double]$LookbackHours = 26.0,
-    # At most one aggregated Telegram alert per cooldown window.
+    # At most one Telegram alert PER FAILURE FAMILY (reason) per cooldown window.
     [double]$CooldownHours = 3.0,
     # Cap on remembered filenames (keeps the state file small).
     [int]$MaxSeen = 400,
@@ -334,6 +336,7 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
 
 $totalFailures = [int]$state.FailureCount + $failures.Count
 $cooldownOk = $false
+$blocked = @()
 $sent = $false
 
 if ($failures.Count -eq 0) {
@@ -368,16 +371,40 @@ else {
         "$totalFailures cumulative. A failed run does NOT always mean lost work - a run that posted before failing cost nothing. Read <hermes home>/cron/output/<job-id>/ to tell which case it was."
     ) -join "`n"
 
-    $cooldownOk = $true
-    if ($state.LastAlert) {
-        try {
-            $last = [datetime]::Parse("$($state.LastAlert)", $Invariant, [Globalization.DateTimeStyles]::AdjustToUniversal)
-            if ((($now - $last).TotalHours) -lt $CooldownHours) { $cooldownOk = $false }
-        } catch { }
+    # The cooldown is PER REASON. Measured 2026-12-10: a delivered alert at 11:41Z
+    # (a false TRUNCATED-REASONING on a run that had posted its review) started the
+    # single 3 h cooldown, which then suppressed the alert for the real death at
+    # 13:46Z ('session storage busy', RUN-ERROR) — two unrelated families, one
+    # silence. A family already delivered inside the window waits; any family not
+    # delivered inside the window is alerted, whatever else was alerted before.
+    $alertedAt = @{}
+    if ($state.AlertsByReason) {
+        foreach ($a in @($state.AlertsByReason)) {
+            if ($a.Reason -and $a.At) { $alertedAt["$($a.Reason)"] = "$($a.At)" }
+        }
+    }
+    elseif ($state.LastAlert) {
+        # State written by the single-cooldown version: which families that alert
+        # listed is unknown, so keep its promise for at most one window (every
+        # family counts as alerted then) rather than re-announce old failures.
+        foreach ($k in $legend.Keys) { $alertedAt[$k] = "$($state.LastAlert)" }
+    }
+    foreach ($r in $reasons) {
+        $fresh = $false
+        $start = $alertedAt[$r]
+        if ($start) {
+            try {
+                $t = [datetime]::Parse($start, $Invariant, [Globalization.DateTimeStyles]::AdjustToUniversal)
+                $fresh = (($now - $t).TotalHours) -lt $CooldownHours
+            } catch { }
+        }
+        if ($fresh) { $blocked += $r } else { $cooldownOk = $true }
     }
 
     if ($DryRun) {
-        Write-Log "DRY RUN - alert suppressed, state not written. Would have sent:`n$msg" "INFO"
+        $verdict = if ($cooldownOk) { "WOULD SEND (families outside their cooldown)" } else { "WOULD SUPPRESS (every family inside its cooldown)" }
+        $blockedText = if ($blocked.Count) { $blocked -join ", " } else { "none" }
+        Write-Log "DRY RUN - alert suppressed, state not written. Per-family cooldown: $verdict; in cooldown: $blockedText. Would have sent:`n$msg" "INFO"
         exit 0
     }
 
@@ -386,10 +413,10 @@ else {
     }
     elseif ($cooldownOk) {
         $sent = Send-Telegram $msg
-        Write-Log "Alert to Telegram chat $ReviewChatId (sent=$sent)." $(if ($sent) { "INFO" } else { "WARN" })
+        Write-Log "Alert to Telegram chat $ReviewChatId (sent=$sent; families: $($reasons -join ', '))." $(if ($sent) { "INFO" } else { "WARN" })
     }
     else {
-        Write-Log "Alert suppressed (cooldown ${CooldownHours}h not elapsed since last alert)." "INFO"
+        Write-Log "Alert suppressed (cooldown ${CooldownHours}h not elapsed for: $($blocked -join ', '))." "INFO"
     }
 }
 
@@ -408,10 +435,29 @@ foreach ($f in $failures) {
 }
 if ($newSeen.Count -gt $MaxSeen) { $newSeen = $newSeen[($newSeen.Count - $MaxSeen)..($newSeen.Count - 1)] }
 
+# Per-family cooldown bookkeeping. Only a DELIVERED alert starts a cooldown (same rule
+# as the review watchdog): an undelivered one must not buy silence for its family.
+$alertsByReason = @()
+if ($state.AlertsByReason) {
+    $alertsByReason = @(@($state.AlertsByReason) | ForEach-Object {
+        [pscustomobject]@{ Reason = "$($_.Reason)"; At = "$($_.At)" }
+    })
+}
+if ($sent -eq $true -and $reasons) {
+    $stamp = $now.ToString("o", $Invariant)
+    foreach ($r in $reasons) {
+        $hit = $alertsByReason | Where-Object { $_.Reason -eq $r } | Select-Object -First 1
+        if ($hit) { $hit.At = $stamp }
+        else { $alertsByReason += [pscustomobject]@{ Reason = $r; At = $stamp } }
+    }
+}
+
 Set-State ([pscustomobject]@{
     LastRun       = $now.ToString("o", $Invariant)
-    # Only a DELIVERED alert starts the cooldown (same rule as the review watchdog).
+    # LastAlert = last alert of ANY family (kept for readers of the state file);
+    # AlertsByReason carries the cooldown actually enforced.
     LastAlert     = if ($sent -eq $true) { $now.ToString("o", $Invariant) } else { $state.LastAlert }
+    AlertsByReason = $alertsByReason
     SeenFiles     = $newSeen
     FailureCount  = $totalFailures
 })
