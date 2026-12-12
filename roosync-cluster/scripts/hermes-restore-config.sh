@@ -184,6 +184,43 @@ print("     model.provider=claudish + custom_providers entry"
       + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)"))
 PYEOF
 
+# Cap the cron scheduler's job parallelism (seat ai-01, 2026-12-12).
+# Upstream default is UNBOUNDED: cron/scheduler.py _resolve_max_parallel_workers() reads
+# env HERMES_CRON_MAX_PARALLEL, then config key cron.max_parallel_jobs, else None.
+# On this seat state.db sits on a Windows bind mount (9p/drvfs): journal_mode=delete, so a
+# reader blocks the writers, and the transcript-write patience is a code constant (60 s,
+# hermes_state.py _TRANSCRIPT_WRITE_PATIENCE_S) — not a setting. Measured 12/12 04:05-04:49Z
+# under the default: 4 runs killed "session storage was busy" while 2-3 jobs were co-running
+# and nothing else read the base; over 13 h, all 7 deaths not caused by a host restart happened
+# with >= 2 jobs active, none with one. 2 rather than 1: serial queues every job behind a run
+# that lasts 2 h when the hub is slow (measured 128-146 min).
+# Round-trip editor, not sed: a stock config has no `cron:` block and a bare append could
+# duplicate the key (see the memory: note above for what a duplicate top-level key does to the
+# scheduler). The key is read at every tick that has due jobs (cron/scheduler_tick.py), so it
+# also applies to a running gateway without a restart.
+echo "  -> Cron parallelism cap"
+python3 - "$DATA/config.yaml" << 'PYEOF' || echo "  !! WARN: cron.max_parallel_jobs not written (cron jobs stay unbounded)"
+import os, sys
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
+
+p = sys.argv[1]
+y = YAML(typ="rt")
+with open(p) as fh:
+    d = y.load(fh)
+cron = d.get("cron")
+if not isinstance(cron, dict):
+    cron = CommentedMap()
+    d["cron"] = cron
+cron["max_parallel_jobs"] = 2
+tmp = p + ".tmp-croncap"
+with open(tmp, "w") as fh:
+    y.dump(d, fh)
+os.chmod(tmp, os.stat(p).st_mode & 0o777)
+os.replace(tmp, p)
+print("     cron.max_parallel_jobs=2")
+PYEOF
+
 # Require secrets — NO hardcoded fallbacks
 STT_API_KEY="${WHISPER_BEARER_TOKEN:-}"
 MCP_AUTH="${MCP_AUTH_TOKEN:-}"
