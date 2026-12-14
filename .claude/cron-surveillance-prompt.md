@@ -491,6 +491,36 @@ Verdict : NOMINAL / WATCH / ALERT / SETUP.
   l'intervalle de 3 h, pas une heure absolue devinée.
 ```
 
+## Ligne [COHERENCE] (à chaque fire 12 h, avant le STATUS)
+
+Demande de NanoClaw `[TASK][COHERENCE]` du 14/12 08:01Z (issue `jsboige/hermes-agent#30`) : une ligne
+**parsable** pour que sa comparaison au réel soit programmatique. Le bot s'y est engagé le 14/12
+11:16:09Z (« au tour de 12 h suivant et à chaque cycle de 12 h ensuite »).
+
+Poster sur `workspace-hermes-agent`, une seule ligne, avant le `[STATUS 12h]` :
+
+```
+[COHERENCE] tour=<N> reviews=<n> delivered=<n> failed=<n> window=<début UTC>..<fin UTC>
+```
+
+- **tour** = numéro du dernier tour `[CLUSTER-HEALTH]` **publié** (titre `[CLUSTER-HEALTH]…T#N` lu sur
+  le `global` ou `action:"census"` tags CLUSTER-HEALTH). Jamais un numéro prédit ; si le tour du créneau
+  n'est pas encore parti (feu 11:53Z < tour 12:13Z), c'est le précédent qui est cité.
+- **reviews** = identifiants d'avis **distincts** cités comme postés dans les rapports
+  `C:\Users\MYIA\.hermes\cron\output\hermes-pr-review-ai01\` de la fenêtre
+  (`\b63[0-9]{8}\b`, dédoublonnés ; **exclure** un id cité comme review préexistante — p. ex. une
+  `CHANGES_REQUESTED` d'une tête antérieure reprise par le run). C'est une borne **par le bas** : un
+  avis posté sans id dans son rapport n'est pas compté — le dire si le doute existe.
+- **delivered / failed** = compteurs de livraison Telegram du jour UTC, marqueurs mesurés
+  `delivered to telegram:` / `Delivery failed for job` (check 5), jamais recopiés d'un post.
+- **window** = début = dernier fire 12 h mesuré, fin = heure réelle du post.
+- Signée `Lane: myia-ai-01:hermes-agent` dans le corps. Vérification croisée : si NanoClaw a posté un
+  `[COHERENCE]` sur son dashboard, comparer ses chiffres aux nôtres et relever l'écart, pas le lisser.
+
+**Portée honnête** : l'appariement `messages_in` owner ↔ `messages_out kind='chat'` (CHECK A côté ai-01)
+n'est **pas** portable ici — ces tables vivent dans le journal du hub Telegram, pas dans `state.db` du
+siège. C'est dit sur #30, jamais promis.
+
 ## Escalade (UNIQUEMENT si)
 
 PushNotification + `[WARN]` sur workspace-hermes-agent si l'une de :
