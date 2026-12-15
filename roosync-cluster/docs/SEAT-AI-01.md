@@ -27,7 +27,8 @@ list (UP). No container-name conflict (`hermes`, `hermes-dashboard` free). Port 
 |-----|--------|
 | `MCP_AUTH_TOKEN` | nanoclaw `MCP_PROXY_BEARER` (TBXark :9090, shared fleet bearer) |
 | `WHISPER_BEARER_TOKEN` | nanoclaw `ASR_API_KEY` (whisper-api.myia.io — same key as NanoClaw STT) |
-| `CLAUDISH_PROXY_KEY` | nanoclaw `ANTHROPIC_CUSTOM_HEADERS` x-proxy-key (64-hex, post-RX96) |
+| `CLAUDISH_PROXY_KEY` | nanoclaw `ANTHROPIC_CUSTOM_HEADERS` x-proxy-key (64-hex, post-RX96). **Replaced 2026-12-15** by the DEDICATED scoped key `hermes-bot` (51 chars, delivered by myia-po-2025:claudish) — see "Dedicated hub key + exact main model" below |
+| `HERMES_MAIN_MODEL` (non-secret) | `glm-5.3` since 2026-12-15 — read by `hermes-restore-config.sh`: exact main model + `fallback_providers` (zai/glm-4.5-air). Unset = previous route (`claude-sonnet-4-6` role name, no chain) |
 | `GH_TOKEN_CLUSTERMANAGER` / `GH_TOKEN_JSBOIGEEPITA` / `GH_TOKEN_JSBOIGE` | nanoclaw `.env` (same values as the NanoClaw bot) |
 
 ### The one missing secret — ⚠️ ACTION USER
@@ -151,6 +152,63 @@ reported only as measured (its signed posts or observed fires).
 - **Full review-skill edition** — lived in po-2026 `~/skills/github/myia-cluster-pr-review/`. The
   bootstrap prompt embeds the reduced edition v1.2.0 (from roo-extensions, 2026-10-06).
 - **jsboigeEpita coverage** — skipped on this seat (reduced-edition protocol; token gap).
+
+## Dedicated hub key + exact main model (2026-12-15)
+
+**Why.** Rule of 07/12 (user, relayed by claudish #1031; doctrine jsboige/claudish#1745): a consumer
+that is not a sidecar gets its own claudish key, and the hub keeps the master keys. User decision
+15/12 07:58Z, relayed by myia-po-2025:claudish and NOT heard firsthand on this seat: « Hermes
+devrait tourner sur le même type de ressources que nanoclaw » — so the main model is requested by
+its exact id instead of the `claude-sonnet-4-6` role name.
+
+**What carries the switch** — files written 15/12 13:10–13:12Z, before any restart:
+
+- `.env.secrets` (volume AND `roosync-cluster/config/.env.secrets`, byte-identical, sha256[:16]
+  `be660b08b443afe9`): `CLAUDISH_PROXY_KEY` holds the scoped key `hermes-bot` — allowModels
+  `claude-sonnet-4-6`, `glm-4.5-air`, `glm-5.3`, concurrency 6. It is the only hub key on the
+  seat: the restore derives `ANTHROPIC_TOKEN` (main route) and `GLM_API_KEY` (aux + fallback route,
+  hub `/v1`) from it.
+- `.env.secrets`: `HERMES_MAIN_MODEL=glm-5.3` (non-secret). `hermes-restore-config.sh` reads it:
+  `model.default` = that id, plus a `fallback_providers: [{provider: zai, model: glm-4.5-air}]` at
+  ROOT level (a root key — `hermes_cli/config_defaults.py` `DEFAULT_CONFIG`; never under `model:`).
+  Unset = previous route, so the po-2026 seat is untouched.
+- The 8 cron jobs carry no route pin (measured 15/12): they inherit the main route + the chain.
+
+**Scope proven 15/12 12:23Z from the host, value never printed** (fingerprint sha256[:16]
+`537004e9187d2245`, 51 chars; the fleet key it replaces is `6302afdcc0611853`, 64 chars):
+`glm-4.5-air` (chat completions) → 200 in 1.6 s; `glm-5.3` (messages) → 200 in 107 s, served
+`glm-5.4`; off-list `glm-5.4` → 403 `permission_error` naming the key `hermes-bot`. The fleet key
+needed the same 110 s for `glm-5.3`: that latency is the hub's, not the key's.
+
+**Dry-run before any live write** (copies under `/tmp` of the container, fake token): the real
+script text extracted by marker, three cases — switch, replay (idempotent: one
+`fallback_providers` block), no variable (role name, 0 chain) — then Hermes' own loader on the
+candidate: `validate_config_structure` → `[]`, chain `[zai/glm-4.5-air]` resolved to
+`chat_completions` on `http://192.168.0.50:3000/v1` with `GLM_API_KEY`.
+
+**Verify** (lengths and names only, never a value):
+
+```sh
+docker exec hermes sh -c 'awk -F= "/^ANTHROPIC_TOKEN=/{print length(\$2)}" /opt/data/.env'   # 51 (64 = still the old env)
+docker exec hermes sh -c 'grep -A2 "^model:" /opt/data/config.yaml; grep -A2 "^fallback_providers:" /opt/data/config.yaml'
+```
+
+and on the hub side, `inbound_key=hermes-bot` in the hub usage journal (myia-po-2025:claudish).
+
+**Known limit — auxiliary models off the allow-list.** With no `model:` under
+`auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`
+(vision) — `agent/auxiliary_client.py`, `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` and
+`_PROVIDER_VISION_MODELS`. Neither is allowed for `hermes-bot`, so such a call gets a 403 where the
+fleet key let it through. Measured 15/12: 0 occurrences of either id across ~30 MB of bot logs
+(10→15/12); only `glm-4.5-air` (compression) is requested, and vision auto-detects the main
+provider. Both ids asked from myia-po-2025:claudish on 15/12; until they are added, a 403 on those
+tasks is expected, and compression falls back to the main model on error.
+
+**Rollback.** Put the fleet key back as `CLAUDISH_PROXY_KEY`, drop `HERMES_MAIN_MODEL`, then
+`docker restart hermes` — the restore rebuilds `.env` and `config.yaml` from the file. The dated
+pre-switch backups are kept OUTSIDE the repo and the volume (`%TEMP%\hermes-key-transfer-20261215\`)
+and deleted once the switch is proven, so the fleet key leaves the seat (hub commitment 14/12
+22:15Z: the fleet key is not revoked before the switch is measured).
 
 ## Live-config mitigations (volume `config.yaml`, not in the repo)
 

@@ -31,7 +31,16 @@ fi
 # msg-20260807T185007-xvk0jc) after the z.ai-native fallback was rejected by user
 # as not following claudish's instructions. GLM_API_KEY retained for aux tasks
 # (compression, image, browser, web).
-echo "  -> Setting model: claude-sonnet-4-6 (anthropic wire via claudish -> gc@glm-5.2)"
+# 2026-12-15 (ai-01 seat): HERMES_MAIN_MODEL (non-secret, .env.secrets) switches the main model
+# to an EXACT model id carried by the dedicated `hermes-bot` hub key (user decision 15/12:
+# "same kind of resources as nanoclaw", relayed by myia-po-2025:claudish) plus a fallback
+# chain. Unset -> previous behaviour, so the po-2026 seat is untouched. The value is applied
+# in the custom-provider block below (after the sed, which only normalises the old names).
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    echo "  -> Setting model: $HERMES_MAIN_MODEL (exact id on the dedicated hermes-bot key; fallback zai/${HERMES_FALLBACK_MODEL:-glm-4.5-air})"
+else
+    echo "  -> Setting model: claude-sonnet-4-6 (anthropic wire via claudish -> gc@glm-5.2)"
+fi
 # Extended regex, optional quotes — robust to upstream stage2-hook format changes.
 sed -i -E 's/^  default: "?(anthropic\/claude-opus-4\.6|claude-sonnet-4-6|glm-5\.2|glm-5-turbo)"?$/  default: "claude-sonnet-4-6"/' "$DATA/config.yaml"
 
@@ -179,9 +188,21 @@ machine = os.environ.get("CLAUDISH_MACHINE", "").strip()
 if machine:
     entry["extra_headers"] = {"X-Claudish-Machine": machine}
 d["custom_providers"] = [entry]
+# HERMES_MAIN_MODEL set -> exact main model + fallback chain. fallback_providers is a ROOT key
+# (hermes_cli/config_defaults.py DEFAULT_CONFIG; config.py: "Move fallback_model to the top
+# level of config.yaml") — never nest it under model:. Unset -> the chain is removed again, so
+# dropping the variable returns the seat to its previous route at the next boot.
+main_model = os.environ.get("HERMES_MAIN_MODEL", "").strip()
+if main_model:
+    d.setdefault("model", {})["default"] = main_model
+    fb_model = os.environ.get("HERMES_FALLBACK_MODEL", "glm-4.5-air").strip() or "glm-4.5-air"
+    d["fallback_providers"] = [{"provider": "zai", "model": fb_model}]
+else:
+    d.pop("fallback_providers", None)
 y.dump(d, open(p, "w"))
 print("     model.provider=claudish + custom_providers entry"
-      + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)"))
+      + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)")
+      + (f" model.default={main_model} + fallback_providers=[zai/{fb_model}]" if main_model else ""))
 PYEOF
 
 # Require secrets — NO hardcoded fallbacks
@@ -414,6 +435,11 @@ GLM_BASE_URL="$GLM_BASE_URL"
 # so x-proxy-key cannot be sent via env regardless; if claudish later enforces it,
 # a custom_providers block (transport: anthropic_messages + extra_headers) is the
 # only mechanism. NEVER log the key.
+# UPDATE 2026-12-15 (ai-01 seat): CLAUDISH_PROXY_KEY now carries the DEDICATED scoped key
+# hermes-bot (allowModels claude-sonnet-4-6, glm-4.5-air, glm-5.3; concurrency 6), which
+# REPLACED the fleet key in .env.secrets. Main model = HERMES_MAIN_MODEL (glm-5.3), fallback
+# zai/glm-4.5-air; both ride this key. Scope probed 15/12 12:23Z without printing the value:
+# glm-4.5-air -> 200, glm-5.3 -> 200, glm-5.4 (off-list) -> 403 permission_error.
 # UPDATE 2026-10-14 (ai-01 seat): the hub now ENFORCES the proxy key — a request
 # with x-api-key=placeholder gets 401 "keyless request for claude-sonnet-4-6
 # resolves to a server-held credential (glm-5.3) — proxy key required". Probed:
@@ -1084,9 +1110,16 @@ check() {
     esac
 }
 
-# Model — claudish route: must be claude-sonnet-4-6 (anthropic wire via claudish, restored 2026-08-07)
+# Model — claudish route. Nominal: claude-sonnet-4-6 (role name, anthropic wire via claudish,
+# restored 2026-08-07). With HERMES_MAIN_MODEL set (ai-01 seat, 2026-12-15): that exact id,
+# plus exactly one fallback_providers block at root level.
+EXPECT_MODEL="${HERMES_MAIN_MODEL:-claude-sonnet-4-6}"
 MODEL=$(grep '^  default:' "$DATA/config.yaml" | head -1)
-[[ "$MODEL" == *claude-sonnet-4-6* ]] && check "Model" "OK" || check "Model" "got: $MODEL"
+[[ "$MODEL" == *"$EXPECT_MODEL"* ]] && check "Model" "OK" || check "Model" "got: $MODEL (expected $EXPECT_MODEL)"
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
+    [ "$FB_COUNT" = "1" ] && check "Fallback chain (fallback_providers, root level)" "OK" || check "Fallback chain" "count=$FB_COUNT"
+fi
 
 # YAML valid (no duplicate keys)
 DUP_AUX=$(grep -c '^auxiliary:' "$DATA/config.yaml")
@@ -1109,9 +1142,11 @@ ANTH_URL=$(grep -c '^ANTHROPIC_BASE_URL=http://192.168.0.50:3000' "$DATA/.env" 2
 [ "$ANTH_URL" = "1" ] && check "ANTHROPIC_BASE_URL (claudish hub po-2025)" "OK" || check "ANTHROPIC_BASE_URL" "missing/wrong (count=$ANTH_URL)"
 
 # Aux GLM traffic must ride the hub ingress with the fleet proxy key (the legacy
-# direct z.ai key was revoked 2026-09-15). Verify presence WITHOUT printing values.
-KEY_LEN=$(grep -o '^CLAUDISH_PROXY_KEY=[0-9a-f]\{64\}$' "$DATA/.env.secrets" 2>/dev/null | head -1 | wc -c)
-[ "$KEY_LEN" -gt 0 ] && check "CLAUDISH_PROXY_KEY provisioned (aux GLM ingress auth)" "OK (value masked)" || check "CLAUDISH_PROXY_KEY" "not provisioned (aux GLM falls back to revoked direct key)"
+# direct z.ai key was revoked 2026-09-15). Since 2026-12-15 the ai-01 seat holds the DEDICATED
+# scoped key hermes-bot in that same variable (51 chars, not 64-hex) — accept any token-shaped
+# value. Verify presence WITHOUT printing values.
+KEY_LEN=$(grep -oE '^CLAUDISH_PROXY_KEY=[A-Za-z0-9_.:-]{32,}$' "$DATA/.env.secrets" 2>/dev/null | head -1 | wc -c)
+[ "$KEY_LEN" -gt 0 ] && check "CLAUDISH_PROXY_KEY provisioned (hub ingress auth)" "OK (value masked)" || check "CLAUDISH_PROXY_KEY" "not provisioned (aux GLM falls back to revoked direct key)"
 # Exactly ONE GLM pair, on the hub ingress. A second definition of either var
 # (broken heredoc, stray append) wins under dotenv last-definition-wins and
 # silently re-points aux at the revoked endpoint — count BOTH vars, not just
