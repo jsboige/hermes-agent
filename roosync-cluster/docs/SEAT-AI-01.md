@@ -195,6 +195,31 @@ docker exec hermes sh -c 'grep -A2 "^model:" /opt/data/config.yaml; grep -A2 "^f
 
 and on the hub side, `inbound_key=hermes-bot` in the hub usage journal (myia-po-2025:claudish).
 
+**Executed 15/12 19:19:23Z.** `docker restart -t 90 hermes` fired by a window actor (`.tmp/switch-actor.py`, git-ignored,
+removed with the scratch afterwards) in a window with **no run in flight**, re-read right before the command. The three runs in
+flight (notebook-audit, pr-review, inbox-poll) had died at 19:19:02–03Z on `session storage busy` — an in-process writer-mutex
+contention on `state.db` that had begun ≤ 19:10:26Z ("held by an untracked holder … Not a foreign SQLite writer"), the known
+storage class, 21 s BEFORE the SIGTERM (19:19:23,935Z): their death is what opened the window, and the gesture killed no run.
+Container back 19:20:01Z, restore finished 19:21:21Z (25 PASS; the same 3 FAILs as the 6 previous boots), gateway 19:23:12Z,
+Telegram connected 19:23:23Z, 37 MCP tools from 3 servers 19:23:11Z. Measured after the restart: the live gateway process
+(PID 606) carries `ANTHROPIC_TOKEN` and `GLM_API_KEY` at 51 chars, fingerprint `537004e9187d2245`, and **zero** env value at the
+fleet fingerprint — read `/proc/<pid>/environ` as the bot user (`docker exec -u hermes`; root is denied by ptrace scope).
+`.env` dedicated ×2 / fleet ×0. First bot response: pr-review run 19:35:57Z, `agent.log` "API call #1: model=glm-5.3
+provider=custom … latency=65.4s" at 19:37:18Z, then calls #2–#4 and real MCP tool results (`roosync_dashboard` 46 010 chars in
+4.23 s). A direct probe from the container at 19:39:59Z (`/v1/messages`, `glm-5.3`) returned 200 in 48.8 s, served `glm-5.4`.
+`errors.log` since boot: warnings only — the `state.db` writer-mutex notice returns from 19:37:14Z with three runs in flight, and
+the `glm-4.5-air` compression-threshold notice predates the switch (82 occurrences in `agent.log.1`). `Could not detect context
+length … (probe-down)` is unchanged (already true for `claude-sonnet-4-6`). Proof DM sent 20:01Z (`switch-proof-hermes-bot-20261215`),
+hub reading of `inbound_key=hermes-bot` requested.
+
+**Key copies after the switch** (fingerprint inventory, values never printed). Deleted 15/12 20:00Z, after the proof: the
+store attachment `hermes-bot-key.txt` (`0a6fdc46-…`), `%TEMP%\hermes-key-transfer-20261215\` (9 files: the two
+`env.secrets.bak-*` carried the fleet key, `hermes-bot-key.txt` the dedicated one) and `/tmp/hh-dryrun` in the container.
+Still on the volume: 5 `backups/config/.env.pre-docker-migrate.*` (one per boot) and 2 tarballs `backups/auto-20261212-224204.tar.gz`
++ `auto-20261214-021947.tar.gz` (members `.env`, `.env.secrets`) carry the fleet key; derived files regenerated every boot —
+purge announced on the dashboard for the 23:53Z fire unless vetoed. The daily GDrive volume backup also holds older copies
+(out of this seat's reach).
+
 **Known limit — auxiliary models off the allow-list.** With no `model:` under
 `auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`
 (vision) — `agent/auxiliary_client.py`, `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` and
@@ -205,10 +230,11 @@ provider. Both ids asked from myia-po-2025:claudish on 15/12; until they are add
 tasks is expected, and compression falls back to the main model on error.
 
 **Rollback.** Put the fleet key back as `CLAUDISH_PROXY_KEY`, drop `HERMES_MAIN_MODEL`, then
-`docker restart hermes` — the restore rebuilds `.env` and `config.yaml` from the file. The dated
-pre-switch backups are kept OUTSIDE the repo and the volume (`%TEMP%\hermes-key-transfer-20261215\`)
-and deleted once the switch is proven, so the fleet key leaves the seat (hub commitment 14/12
-22:15Z: the fleet key is not revoked before the switch is measured).
+`docker restart hermes` — the restore rebuilds `.env` and `config.yaml` from the file. Since
+15/12 20:00Z the fleet key value is no longer stored on the seat (the transit folder was deleted
+after the proof; only the volume-backup copies listed above remain until their announced purge) —
+ask myia-po-2025:claudish for it again. Hub commitment (14/12 22:15Z): the fleet key is not
+revoked before the switch is measured; the proof DM went out 15/12 20:01Z.
 
 ## Live-config mitigations (volume `config.yaml`, not in the repo)
 
