@@ -428,7 +428,8 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       « reachable — using remote » au 1er essai, gateway 1, ponts 3×3, 0 parcage, 4 jobs enabled, et **la parade
       `search` a survécu au strip du boot** (`agent:` l.36 < `auxiliary:` l.62) — preuve réelle du correctif de
       placement. Rollback : `docker tag` inverse + compose force-recreate (étiquette `hermes-agent:ai-01-pre-rebuild-20261017`,
-      ancienne `47f9aef78048`). Au fire suivant : premier tour complet de jobs sur la nouvelle image.
+      ancienne `47f9aef78048` — image RETIRÉE le 16/12 ~00:10Z, nettoyage disque Maintenance ; le retour arrière n'était dû que
+      pour les heures suivant le rebuild, validé le jour même à 10:53Z). Au fire suivant : premier tour complet de jobs sur la nouvelle image.
       **Fire 10:53Z : tour de jobs confirmé sur la nouvelle image** (7 rapports, 0 échec, 6 reviews propres, audit
       cycle 67 OK). **Incident dashboard** : le `--force-recreate` a réveillé `hermes-dashboard`, stoppé depuis avant
       le 16/10 — il bouclait (241 restarts en 1,8 h) : son boot rejoue le restore complet SUR LE VOLUME PARTAGÉ et meurt
