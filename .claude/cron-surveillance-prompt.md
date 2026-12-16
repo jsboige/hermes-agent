@@ -428,7 +428,7 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       « reachable — using remote » au 1er essai, gateway 1, ponts 3×3, 0 parcage, 4 jobs enabled, et **la parade
       `search` a survécu au strip du boot** (`agent:` l.36 < `auxiliary:` l.62) — preuve réelle du correctif de
       placement. Rollback : `docker tag` inverse + compose force-recreate (étiquette `hermes-agent:ai-01-pre-rebuild-20261017`,
-      ancienne `47f9aef78048` — image RETIRÉE le 16/12 ~00:10Z, nettoyage disque Maintenance ; le retour arrière n'était dû que
+      ancienne `47f9aef78048` — image RETIRÉE ~16/12 00:00Z (consigné par `4d032b881e7`, 00:05Z), nettoyage disque Maintenance ; le retour arrière n'était dû que
       pour les heures suivant le rebuild, validé le jour même à 10:53Z). Au fire suivant : premier tour complet de jobs sur la nouvelle image.
       **Fire 10:53Z : tour de jobs confirmé sur la nouvelle image** (7 rapports, 0 échec, 6 reviews propres, audit
       cycle 67 OK). **Incident dashboard** : le `--force-recreate` a réveillé `hermes-dashboard`, stoppé depuis avant
@@ -438,8 +438,12 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       dans `docker-compose.ai-01.yml`, commentaire expliquant) : un `up -d` futur ne le relancera plus. Le gateway n'a
       pas souffert (mitigation et jobs intacts à travers les 244 passes). Le conteneur stoppé reste en place (Exited).
       Fire 13:53Z : toujours Exited (137) 3 h, compose default = gateway seul — fence tient.
-- [ ] **Clé claudish dédiée `hermes-bot` + modèle exact `glm-5.3` (15/12 — BASCULE FAITE 19:19:23Z ; preuve hub acquise 15/12
-      21:13Z ; purge faite 16/12 ~00:00Z ; fallback retiré 16/12 00:10Z — 1er des 2 feux de vérification au feu 16/12 00:00Z, cocher au 2e).** Pourquoi : règle user du 07/12 (relayée, claudish #1031) — une clé claudish par famille
+- [x] **Clé claudish dédiée `hermes-bot` + modèle exact `glm-5.3` (15/12 — BASCULE FAITE 19:19:23Z ; preuve hub acquise 15/12
+      21:13Z ; purge faite 16/12 ~00:00Z ; fallback retiré 15/12 23:56:31Z — les 2 feux de vérification sont PASSÉS 4/4, 16/12
+      00:15Z et 16/12 11:53Z ; item CLOS. Ne reprendre les 4 points qu'après un redémarrage du conteneur (`StartedAt` postérieur
+      au 15/12 19:20:01Z) : le restore rejoue la config à chaque boot. Les noms des 2 sauvegardes portent un tampon tapé à la
+      main `20261216T0010Z`/`T0015Z` en avance sur l'heure réelle — les mtimes font foi : config écrite 23:56:31Z, script
+      déployé 23:57:09Z, commit `f32274cab5e` 00:04:17Z).** Pourquoi : règle user du 07/12 (relayée, claudish #1031) — une clé claudish par famille
       de postes, le hub garde les maîtres ; décision user du 15/12 07:58Z (RAPPORTÉE par `myia-po-2025:claudish`, non entendue sur ce
       siège) : « Hermes devrait tourner sur le même type de ressources que nanoclaw ». Ce qui porte la bascule : `.env.secrets`
       (volume ET `roosync-cluster/config/.env.secrets`, identiques) — `CLAUDISH_PROXY_KEY` = clé `hermes-bot` (51 car., empreinte
@@ -458,11 +462,12 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       (verrou interne `state.db` reparu 19:37:14Z avec 3 runs en vol ; avis de compression déjà vu 82 fois avant la bascule).
       Restore : 25 PASS, 3 FAIL = les 3 FAIL des 6 boots précédents (`Provider` attend autre que `claudish`, `GLM aux pair` — URL
       entre guillemets dans `.env`, `Kanban DB`). DM de preuve au pair 20:01Z (`switch-proof-hermes-bot-20261215`), lecture hub
-      `inbound_key=hermes-bot` demandée. **À chaque feu, jusqu'à la preuve puis 2 feux** (preuve acquise 15/12 ⇒ deux feux) : (1) `.env` du conteneur — `ANTHROPIC_TOKEN` à 51
+      `inbound_key=hermes-bot` demandée. **Les 4 points de vérification** (passés 4/4 aux feux 16/12 00:15Z et 11:53Z ; à ne refaire qu'après un redémarrage du conteneur) : (1) `.env` du conteneur — `ANTHROPIC_TOKEN` à 51
       car. (64 = ancien env encore en mémoire ⇒ redémarrage non fait) ; (2) `config.yaml` vivant — `model.default: glm-5.3` et **ZÉRO**
-      bloc `fallback_providers` (retiré 16/12 00:10Z : la cible zai/glm-4.5-air du hub répond 502 « All 2 providers failed » et
+      bloc `fallback_providers` (retiré 15/12 23:56:31Z : la cible zai/glm-4.5-air du hub répond 502 « All 2 providers failed » et
       le run mourait sur un 429 au lieu de réessayer — cf. SEAT-AI-01.md § Fallback removed ; la chaîne est désormais opt-in
-      `HERMES_FALLBACK_MODEL`, absent du `.env.secrets`) ; (3) preuve hub acquise 15/12 21:13Z — DM du pair : 82 requêtes
+      `HERMES_FALLBACK_MODEL`, absent du `.env.secrets` ; mesuré 16/12 00:13→10:08Z : 7 × 429 « Usage limit » passés après UN
+      réessai de ~2 s sur la route principale, 0 activation de repli, 61/61 runs) ; (3) preuve hub acquise 15/12 21:13Z — DM du pair : 82 requêtes
       `hermes-bot` 19:13→20:12Z, 34 en `glm-5.3` dont 32 appariées ; 48 en `glm-4.5-air` aucune appariée (elles portent les
       502) ; (4) 0 `permission_error` dans `errors.log`. **Limite connue** : `glm-4.5-flash` / `glm-5.3-flash`
       (auxiliaires image/browser/web sans `model:`) sont hors liste ⇒ 403 désormais ; 0 occurrence dans les logs 10→15/12 ; ajout

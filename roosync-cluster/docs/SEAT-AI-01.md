@@ -172,7 +172,7 @@ its exact id instead of the `claude-sonnet-4-6` role name.
   `model.default` = that id. Originally the script also wrote a `fallback_providers: [{provider: zai,
   model: glm-4.5-air}]` block at ROOT level (a root key — `hermes_cli/config_defaults.py`
   `DEFAULT_CONFIG`; never under `model:`); **removed from the script and the live config on
-  16/12 00:10Z — see "Fallback removed" below**. Unset `HERMES_MAIN_MODEL` = previous route, so the
+  15/12 23:56:31Z — see "Fallback removed" below**. Unset `HERMES_MAIN_MODEL` = previous route, so the
   po-2026 seat is untouched.
 - The 8 cron jobs carry no route pin (measured 15/12): they inherit the main route + the chain.
 
@@ -228,7 +228,7 @@ the 5 `backups/config/.env.pre-docker-migrate.*` and the 2 tarballs. Left in `ba
 (2 380 673 B — written 19:21Z, after the switch, holds the dedicated key), `config/` (5 `config.yaml.pre-docker-migrate.*`, no
 `.env`) and `skills/`. The 5 `config.yaml.pre-docker-migrate.*` were not targeted (config only, no secret).
 
-**Fallback removed 16/12 00:10Z — the chain turned a 429 into a dead run.** The zai/glm-4.5-air route behind the hub
+**Fallback removed 15/12 23:56:31Z — the chain turned a 429 into a dead run.** The zai/glm-4.5-air route behind the hub
 `http://192.168.0.50:3000/v1` answers **HTTP 502 `All 2 providers failed for model 'glm-4.5-air'`** on every call
 (209 occurrences in `errors.log`; 0 successful `glm-4.5-air` call in `agent.log*`; compression 22:02Z truncated summary →
 retried on glm-5.3). Once activated, Hermes repeats the 502 through its retry + auto-recovery cycles until the run dies.
@@ -237,10 +237,27 @@ Measured 15/12 evening: two 429 `Usage limit reached for 5 hour` on glm-5.3 at 1
 to zai → 502 → the run died **24–28 s before the reset** (pr-review and ping-intercom 20:07:07/20:07:11Z) and again 23:47:10Z
 (pr-review). **Before the switch** (no chain) a 429 was retried on the primary and the run continued (measured 12/12 21:05Z,
 15/12 09:57Z). Fix: `fallback_providers` block removed from the **live** `/opt/data/config.yaml` (backup
-`/opt/data/backups/config/config.yaml.bak-20261216T0010Z-pre-fallback-removal`; cron re-reads `get_fallback_chain` per job, so
-no restart needed — to confirm at the next run) and from `hermes-restore-config.sh`
+`/opt/data/backups/config/config.yaml.bak-20261216T0010Z-pre-fallback-removal` — the hand-typed `T0010Z`/`T0015Z` stamps in the
+two backup names run ~14 min AHEAD of the real time; the mtimes are the truth: config written 23:56:31Z, script deployed
+23:57:09Z, commit `f32274cab5e` 00:04:17Z; cron re-reads `get_fallback_chain` per job, so
+no restart needed) and from `hermes-restore-config.sh`
 (now opt-in: `HERMES_FALLBACK_MODEL` unset ⇒ zero `fallback_providers` block; `bash -n` OK; deployed to `/opt/data/restore-config.sh`,
 sha256[:16] `3720948348a95361` both sides). A 429 on glm-5.3 now costs a retry delay, not a run.
+
+**Verified 16/12 (fires 00:15Z and 11:53Z, 4/4 each).** `.env` `ANTHROPIC_TOKEN` 51 chars at the dedicated fingerprint;
+`GLM_API_KEY` is the same value in quotes (53 in the file, 51 bare); live `config.yaml` carries **zero** `fallback_providers`
+block and equals Hermes' own last-known-good copy `backups/config/config.yaml.good.20261215-235637`, which the gateway wrote
+6 s after the edit (`hermes_cli/config_effective.py` → `backup_config(…, "good")` on every fresh successful parse — those
+copies are upstream's, not a foreign writer). 7 × 429 `Usage limit reached for 5 hour` between 00:13:17Z and 10:08:45Z, each
+followed by `Retrying API call in ~2 s (attempt 1/3)` and a success on the primary: 0 fallback activation, 61/61 runs
+completed, 0 death.
+
+**Hub side (myia-po-2025:claudish, DM 16/12 05:42Z — REPORTED).** The 429 `Usage limit … 5 hour` is the **plan-level**
+z.ai GLM Coding window, shared by the whole plan; `hermes-bot`'s own limit is 6 concurrent requests (a refusal without
+`Usage limit`). `glm-4.5-air` is not retired: 92 requests in 24 h, 82 failures in three hours (20Z: 48, 23Z: 22, 00Z: 12).
+The 502 `All 2 providers failed` = stage 1 GLM Coding walled (429) + **stage 2 OpenRouter 401 `User not found`** — the
+fallback is dead on the hub account, to this day. Their advice during a wall: do not loop, wait for the reset hour; « Retirer
+votre chaîne de repli ne change rien au mur » — true of the wall, not of the run: without the chain the run waits it out.
 
 **Known limit — auxiliary models off the allow-list.** With no `model:` under
 `auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`
