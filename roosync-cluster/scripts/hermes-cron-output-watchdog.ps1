@@ -148,6 +148,11 @@ $RunErrorPattern = '(?ms)^## Error\s*$.*?Traceback \(most recent call last\)'
 # so a real report listing PR links on their own line cannot match.
 $SearchHitPattern = '(?m)^\d+\. \*\*.+\*\*[ \t]*\r?\n[ \t]+https?://(?!github\.com)\S+'
 $SearchDumpMinHits = 3
+# One silence marker holding a whole line: optional symmetric markdown wrap (*, **, `,
+# ```) around optional brackets. The line must hold nothing else — "Silent retry
+# succeeded" and "voir [SILENT] la consigne" are content. Case is handled by (?i) at
+# the use site.
+$SilentToken = '(?:\*{0,2}|`{1,3})?\[?(?:SILENT|NO_REPLY|NO REPLY)\]?(?:\*{0,2}|`{1,3})?'
 # Final response that is a TRUNCATED REASONING TAIL (measured 2026-11-06 09:37Z,
 # pr-review): the model's mid-work thinking — "Tier-âgé : … Vérifions d'abord si
 # le top #24116/#24534 ont des reviews … (non-clusterManager)." — became the run's
@@ -311,9 +316,21 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
             $m = [regex]::Match($body, 'Response Characters:\*{0,2}\s*(\d+)')
             if ($m.Success) {
                 $chars = [int]$m.Groups[1].Value
-                # A response that is exactly [SILENT] is the agent's explicit
-                # "nothing to report" (ping-intercom's normal idle cycle), not a failure.
-                $silent = $body -match '## Response\s*\[SILENT\]\s*$'
+                # An idle cycle is the SCHEDULER's own silence rule (cron/scheduler.py
+                # _is_cron_silence_response -> gateway/response_filters.py
+                # is_autonomous_silence_response): [SILENT] — or the bracketless SILENT /
+                # NO_REPLY / NO REPLY a model emits when it drops the brackets — as the
+                # whole response or its own first/last line, trimmed, case-insensitive,
+                # symmetric markdown wrap peeled. A token buried mid-sentence is content.
+                # Until 2026-12-16 only the exact bare "[SILENT]" was exempt, so an idle
+                # cycle could read as a dead run: measured that day on inbox-poll,
+                # 03:39:59Z (94 chars ending in a [SILENT] line) and 04:39:24Z (bare
+                # "SILENT") -> 2 SHORT-OUTPUT verdicts, 1 Telegram alert for nothing.
+                # Only the SHORT-OUTPUT floor is concerned: the other signals (THREAD-FAIL,
+                # RUN-ERROR, ...) are checked before, on their own markers.
+                $silent = ($response -match ('(?is)\A## Response\s*' + $SilentToken + '\s*\z')) -or
+                    ($response -match ('(?is)\A## Response\s*' + $SilentToken + '[ \t]*\r?\n')) -or
+                    ($response -match ('(?is)(?:\A|\r?\n)[ \t]*' + $SilentToken + '[ \t]*\s*\z'))
                 if ($chars -lt $MinChars -and -not $silent) { $reason = "SHORT-OUTPUT" }
                 elseif ($chars -ge $TruncatedMinChars -and -not $silent -and $label -match 'pr-review' -and $response -notmatch $PrReviewContractPattern) { $reason = "TRUNCATED-REASONING" }
             }
