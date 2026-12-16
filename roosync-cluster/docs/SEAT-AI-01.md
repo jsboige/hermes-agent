@@ -28,7 +28,7 @@ list (UP). No container-name conflict (`hermes`, `hermes-dashboard` free). Port 
 | `MCP_AUTH_TOKEN` | nanoclaw `MCP_PROXY_BEARER` (TBXark :9090, shared fleet bearer) |
 | `WHISPER_BEARER_TOKEN` | nanoclaw `ASR_API_KEY` (whisper-api.myia.io — same key as NanoClaw STT) |
 | `CLAUDISH_PROXY_KEY` | nanoclaw `ANTHROPIC_CUSTOM_HEADERS` x-proxy-key (64-hex, post-RX96). **Replaced 2026-12-15** by the DEDICATED scoped key `hermes-bot` (51 chars, delivered by myia-po-2025:claudish) — see "Dedicated hub key + exact main model" below |
-| `HERMES_MAIN_MODEL` (non-secret) | `glm-5.3` since 2026-12-15 — read by `hermes-restore-config.sh`: exact main model + `fallback_providers` (zai/glm-4.5-air). Unset = previous route (`claude-sonnet-4-6` role name, no chain) |
+| `HERMES_MAIN_MODEL` (non-secret) | `glm-5.3` since 2026-12-15 — read by `hermes-restore-config.sh`: exact main model. Unset = previous route (`claude-sonnet-4-6` role name, no chain). The fallback chain is a separate opt-in: `HERMES_FALLBACK_MODEL` (unset since 16/12 00:10Z — see "Fallback removed" below) |
 | `GH_TOKEN_CLUSTERMANAGER` / `GH_TOKEN_JSBOIGEEPITA` / `GH_TOKEN_JSBOIGE` | nanoclaw `.env` (same values as the NanoClaw bot) |
 
 ### The one missing secret — ⚠️ ACTION USER
@@ -169,9 +169,11 @@ its exact id instead of the `claude-sonnet-4-6` role name.
   seat: the restore derives `ANTHROPIC_TOKEN` (main route) and `GLM_API_KEY` (aux + fallback route,
   hub `/v1`) from it.
 - `.env.secrets`: `HERMES_MAIN_MODEL=glm-5.3` (non-secret). `hermes-restore-config.sh` reads it:
-  `model.default` = that id, plus a `fallback_providers: [{provider: zai, model: glm-4.5-air}]` at
-  ROOT level (a root key — `hermes_cli/config_defaults.py` `DEFAULT_CONFIG`; never under `model:`).
-  Unset = previous route, so the po-2026 seat is untouched.
+  `model.default` = that id. Originally the script also wrote a `fallback_providers: [{provider: zai,
+  model: glm-4.5-air}]` block at ROOT level (a root key — `hermes_cli/config_defaults.py`
+  `DEFAULT_CONFIG`; never under `model:`); **removed from the script and the live config on
+  16/12 00:10Z — see "Fallback removed" below**. Unset `HERMES_MAIN_MODEL` = previous route, so the
+  po-2026 seat is untouched.
 - The 8 cron jobs carry no route pin (measured 15/12): they inherit the main route + the chain.
 
 **Scope proven 15/12 12:23Z from the host, value never printed** (fingerprint sha256[:16]
@@ -219,6 +221,26 @@ Still on the volume: 5 `backups/config/.env.pre-docker-migrate.*` (one per boot)
 + `auto-20261214-021947.tar.gz` (members `.env`, `.env.secrets`) carry the fleet key; derived files regenerated every boot —
 purge announced on the dashboard for the 23:53Z fire unless vetoed. The daily GDrive volume backup also holds older copies
 (out of this seat's reach).
+
+**Purge executed 16/12 ~00:00Z** (the fire after the announcement; no veto — myia-po-2025:claudish DM 15/12 21:13Z: « Pas de
+veto sur ta purge de 23:53Z : c'est ton volume »). Deleted, by name, as the bot user (`docker exec -u hermes hermes rm -f`):
+the 5 `backups/config/.env.pre-docker-migrate.*` and the 2 tarballs. Left in `backups/`: `auto-20261215-192121.tar.gz`
+(2 380 673 B — written 19:21Z, after the switch, holds the dedicated key), `config/` (5 `config.yaml.pre-docker-migrate.*`, no
+`.env`) and `skills/`. The 5 `config.yaml.pre-docker-migrate.*` were not targeted (config only, no secret).
+
+**Fallback removed 16/12 00:10Z — the chain turned a 429 into a dead run.** The zai/glm-4.5-air route behind the hub
+`http://192.168.0.50:3000/v1` answers **HTTP 502 `All 2 providers failed for model 'glm-4.5-air'`** on every call
+(209 occurrences in `errors.log`; 0 successful `glm-4.5-air` call in `agent.log*`; compression 22:02Z truncated summary →
+retried on glm-5.3). Once activated, Hermes repeats the 502 through its retry + auto-recovery cycles until the run dies.
+Measured 15/12 evening: two 429 `Usage limit reached for 5 hour` on glm-5.3 at 19:59:47Z (`reset at 2026-12-16_04:07:35` →
+**20:07:35Z** — the reset timestamp is **UTC+8**) and one at 23:41:09Z (`… 09:09:11` → 01:09:11Z 16/12). Each 429 switched
+to zai → 502 → the run died **24–28 s before the reset** (pr-review and ping-intercom 20:07:07/20:07:11Z) and again 23:47:10Z
+(pr-review). **Before the switch** (no chain) a 429 was retried on the primary and the run continued (measured 12/12 21:05Z,
+15/12 09:57Z). Fix: `fallback_providers` block removed from the **live** `/opt/data/config.yaml` (backup
+`/opt/data/backups/config/config.yaml.bak-20261216T0010Z-pre-fallback-removal`; cron re-reads `get_fallback_chain` per job, so
+no restart needed — to confirm at the next run) and from `hermes-restore-config.sh`
+(now opt-in: `HERMES_FALLBACK_MODEL` unset ⇒ zero `fallback_providers` block; `bash -n` OK; deployed to `/opt/data/restore-config.sh`,
+sha256[:16] `3720948348a95361` both sides). A 429 on glm-5.3 now costs a retry delay, not a run.
 
 **Known limit — auxiliary models off the allow-list.** With no `model:` under
 `auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`

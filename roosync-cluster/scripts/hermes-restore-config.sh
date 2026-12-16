@@ -33,11 +33,15 @@ fi
 # (compression, image, browser, web).
 # 2026-12-15 (ai-01 seat): HERMES_MAIN_MODEL (non-secret, .env.secrets) switches the main model
 # to an EXACT model id carried by the dedicated `hermes-bot` hub key (user decision 15/12:
-# "same kind of resources as nanoclaw", relayed by myia-po-2025:claudish) plus a fallback
-# chain. Unset -> previous behaviour, so the po-2026 seat is untouched. The value is applied
-# in the custom-provider block below (after the sed, which only normalises the old names).
+# "same kind of resources as nanoclaw", relayed by myia-po-2025:claudish) and, ONLY when
+# HERMES_FALLBACK_MODEL is set, a fallback_providers chain. The fallback is opt-in since
+# 2026-12-16: zai/glm-4.5-air returned HTTP 502 "All 2 providers failed for model
+# 'glm-4.5-air'" at the hub, so a 429 on glm-5.3 (retryable on the primary) switched the
+# run to a dead model and killed it (3 runs, 15/12 20:07 x2 and 23:47).
+# Unset HERMES_MAIN_MODEL -> previous behaviour, so the po-2026 seat is untouched. The value
+# is applied in the custom-provider block below (after the sed, which normalises old names).
 if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
-    echo "  -> Setting model: $HERMES_MAIN_MODEL (exact id on the dedicated hermes-bot key; fallback zai/${HERMES_FALLBACK_MODEL:-glm-4.5-air})"
+    echo "  -> Setting model: $HERMES_MAIN_MODEL (exact id on the dedicated hermes-bot key; fallback=${HERMES_FALLBACK_MODEL:-none})"
 else
     echo "  -> Setting model: claude-sonnet-4-6 (anthropic wire via claudish -> gc@glm-5.2)"
 fi
@@ -188,21 +192,25 @@ machine = os.environ.get("CLAUDISH_MACHINE", "").strip()
 if machine:
     entry["extra_headers"] = {"X-Claudish-Machine": machine}
 d["custom_providers"] = [entry]
-# HERMES_MAIN_MODEL set -> exact main model + fallback chain. fallback_providers is a ROOT key
-# (hermes_cli/config_defaults.py DEFAULT_CONFIG; config.py: "Move fallback_model to the top
-# level of config.yaml") — never nest it under model:. Unset -> the chain is removed again, so
-# dropping the variable returns the seat to its previous route at the next boot.
+# HERMES_MAIN_MODEL set -> exact main model; HERMES_FALLBACK_MODEL set -> fallback chain.
+# fallback_providers is a ROOT key (hermes_cli/config_defaults.py DEFAULT_CONFIG; config.py:
+# "Move fallback_model to the top level of config.yaml") — never nest it under model:.
+# The fallback is OPT-IN since 2026-12-16 (measured: zai/glm-4.5-air = HTTP 502 at the hub;
+# with the chain on, a 429 on glm-5.3 fell back to the dead model and killed the run instead
+# of retrying the primary). Unset -> the chain is removed again at the next boot.
 main_model = os.environ.get("HERMES_MAIN_MODEL", "").strip()
+fb_model = os.environ.get("HERMES_FALLBACK_MODEL", "").strip()
 if main_model:
     d.setdefault("model", {})["default"] = main_model
-    fb_model = os.environ.get("HERMES_FALLBACK_MODEL", "glm-4.5-air").strip() or "glm-4.5-air"
+if main_model and fb_model:
     d["fallback_providers"] = [{"provider": "zai", "model": fb_model}]
 else:
     d.pop("fallback_providers", None)
 y.dump(d, open(p, "w"))
 print("     model.provider=claudish + custom_providers entry"
       + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)")
-      + (f" model.default={main_model} + fallback_providers=[zai/{fb_model}]" if main_model else ""))
+      + (f" model.default={main_model}" if main_model else "")
+      + (f" + fallback_providers=[zai/{fb_model}]" if main_model and fb_model else ""))
 PYEOF
 
 # Require secrets — NO hardcoded fallbacks
@@ -1111,14 +1119,17 @@ check() {
 }
 
 # Model — claudish route. Nominal: claude-sonnet-4-6 (role name, anthropic wire via claudish,
-# restored 2026-08-07). With HERMES_MAIN_MODEL set (ai-01 seat, 2026-12-15): that exact id,
-# plus exactly one fallback_providers block at root level.
+# restored 2026-08-07). With HERMES_MAIN_MODEL set (ai-01 seat, 2026-12-15): that exact id.
+# A fallback_providers block is expected ONLY when HERMES_FALLBACK_MODEL is set (opt-in 16/12).
 EXPECT_MODEL="${HERMES_MAIN_MODEL:-claude-sonnet-4-6}"
 MODEL=$(grep '^  default:' "$DATA/config.yaml" | head -1)
 [[ "$MODEL" == *"$EXPECT_MODEL"* ]] && check "Model" "OK" || check "Model" "got: $MODEL (expected $EXPECT_MODEL)"
-if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+if [ -n "${HERMES_MAIN_MODEL:-}" ] && [ -n "${HERMES_FALLBACK_MODEL:-}" ]; then
     FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
     [ "$FB_COUNT" = "1" ] && check "Fallback chain (fallback_providers, root level)" "OK" || check "Fallback chain" "count=$FB_COUNT"
+elif [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
+    [ "$FB_COUNT" = "0" ] && check "Fallback chain (fallback_providers, root level)" "OK (none: HERMES_FALLBACK_MODEL unset)" || check "Fallback chain" "count=$FB_COUNT (expected 0)"
 fi
 
 # YAML valid (no duplicate keys)

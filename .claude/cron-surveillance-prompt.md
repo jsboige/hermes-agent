@@ -437,8 +437,8 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       dans `docker-compose.ai-01.yml`, commentaire expliquant) : un `up -d` futur ne le relancera plus. Le gateway n'a
       pas souffert (mitigation et jobs intacts à travers les 244 passes). Le conteneur stoppé reste en place (Exited).
       Fire 13:53Z : toujours Exited (137) 3 h, compose default = gateway seul — fence tient.
-- [ ] **Clé claudish dédiée `hermes-bot` + modèle exact `glm-5.3` (15/12 — BASCULE FAITE 19:19:23Z ; reste la lecture hub
-      `inbound_key=hermes-bot` demandée au pair et la purge annoncée des copies résiduelles de l'ancienne clé).** Pourquoi : règle user du 07/12 (relayée, claudish #1031) — une clé claudish par famille
+- [ ] **Clé claudish dédiée `hermes-bot` + modèle exact `glm-5.3` (15/12 — BASCULE FAITE 19:19:23Z ; preuve hub acquise 15/12
+      21:13Z ; purge faite 16/12 ~00:00Z ; fallback retiré 16/12 00:10Z — 1er des 2 feux de vérification au feu 16/12 00:00Z, cocher au 2e).** Pourquoi : règle user du 07/12 (relayée, claudish #1031) — une clé claudish par famille
       de postes, le hub garde les maîtres ; décision user du 15/12 07:58Z (RAPPORTÉE par `myia-po-2025:claudish`, non entendue sur ce
       siège) : « Hermes devrait tourner sur le même type de ressources que nanoclaw ». Ce qui porte la bascule : `.env.secrets`
       (volume ET `roosync-cluster/config/.env.secrets`, identiques) — `CLAUDISH_PROXY_KEY` = clé `hermes-bot` (51 car., empreinte
@@ -458,17 +458,21 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       Restore : 25 PASS, 3 FAIL = les 3 FAIL des 6 boots précédents (`Provider` attend autre que `claudish`, `GLM aux pair` — URL
       entre guillemets dans `.env`, `Kanban DB`). DM de preuve au pair 20:01Z (`switch-proof-hermes-bot-20261215`), lecture hub
       `inbound_key=hermes-bot` demandée. **À chaque feu, jusqu'à la preuve puis 2 feux** (preuve acquise 15/12 ⇒ deux feux) : (1) `.env` du conteneur — `ANTHROPIC_TOKEN` à 51
-      car. (64 = ancien env encore en mémoire ⇒ redémarrage non fait) ; (2) `config.yaml` vivant — `model.default: glm-5.3` et UN
-      bloc `fallback_providers` ; (3) un run réel servi sous `inbound_key=hermes-bot` (journal du hub, côté po-2025:claudish — demandé
-      par DM, jamais supposé) ; (4) 0 `permission_error` dans `errors.log`. **Limite connue** : `glm-4.5-flash` / `glm-5.3-flash`
+      car. (64 = ancien env encore en mémoire ⇒ redémarrage non fait) ; (2) `config.yaml` vivant — `model.default: glm-5.3` et **ZÉRO**
+      bloc `fallback_providers` (retiré 16/12 00:10Z : la cible zai/glm-4.5-air du hub répond 502 « All 2 providers failed » et
+      le run mourait sur un 429 au lieu de réessayer — cf. SEAT-AI-01.md § Fallback removed ; la chaîne est désormais opt-in
+      `HERMES_FALLBACK_MODEL`, absent du `.env.secrets`) ; (3) preuve hub acquise 15/12 21:13Z — DM du pair : 82 requêtes
+      `hermes-bot` 19:13→20:12Z, 34 en `glm-5.3` dont 32 appariées ; 48 en `glm-4.5-air` aucune appariée (elles portent les
+      502) ; (4) 0 `permission_error` dans `errors.log`. **Limite connue** : `glm-4.5-flash` / `glm-5.3-flash`
       (auxiliaires image/browser/web sans `model:`) sont hors liste ⇒ 403 désormais ; 0 occurrence dans les logs 10→15/12 ; ajout
-      demandé au pair. **Copies de l'ancienne clé encore sur le volume (inventoriées 15/12 19:35Z, PAS supprimées)** : 5 fichiers
-      `/opt/data/backups/config/.env.pre-docker-migrate.*` (un par boot, 12→15/12) et 2 archives `backups/auto-20261212-224204.tar.gz`
-      + `auto-20261214-021947.tar.gz` (membres `.env`, `.env.secrets`) ; purge ANNONCÉE au feu de 23:53Z sauf veto (fichiers
-      dérivés, régénérés au boot ; la sauvegarde GDrive quotidienne du volume en garde aussi, hors de ma portée). Déjà supprimés le
-      15/12 20:00Z après preuve : pièce jointe du store (`0a6fdc46-9490-4d83-abbe-0629d4a975cd`), dossier
+      demandé au pair. **Copies de l'ancienne clé : PURGÉES 16/12 ~00:00Z** (sans veto — DM pair 21:13Z : « Pas de veto sur ta
+      purge de 23:53Z : c'est ton volume ») — 5 `backups/config/.env.pre-docker-migrate.*` + 2 archives `auto-20261212-224204.tar.gz`
+      et `auto-20261214-021947.tar.gz` supprimées par nom (`docker exec -u hermes hermes rm -f`) ; reste `auto-20261215-192121.tar.gz`
+      (écrit après la bascule, 2 380 673 B), `config/` (5 `config.yaml.pre-docker-migrate.*`, sans `.env`) et `skills/`. Purge
+      antérieure 15/12 20:00Z : pièce jointe du store (`0a6fdc46-9490-4d83-abbe-0629d4a975cd`), dossier
       `%TEMP%\hermes-key-transfer-20261215\` (9 fichiers : 2 portaient l'ancienne clé, 1 la nouvelle) et `/tmp/hh-dryrun` du
-      conteneur.
+      conteneur. À chaque feu : vérifier que `/opt/data/backups/` ne contient plus que `auto-20261215-192121.tar.gz` +
+      `config/` (5 fichiers) + `skills/`.
 - [ ] **Phase D roo-state-manager — le gel G: touchera NOS backups (inscrit fire 23:34Z 03/11 ; DATES REPORTÉES 05/11 18:03Z)** :
       calendrier flotte révisé (global 18:03Z) : **« Bascule PG #4131 : date 05/11 18:00Z NON TENUE »** — messages et
       registre gelés > 46 h, inventories actif ; nouvelle séquence : **merge 07/11 12:00Z, rebuild flotte 07/11 18:00Z,
