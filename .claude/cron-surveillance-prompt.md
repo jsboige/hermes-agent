@@ -587,3 +587,11 @@ Restituer en bloc les questions ouvertes du registre user (`memory/user-question
 final ET en UNE entrée `[ASK-USER]` sur le dashboard `global` (vue consolidée du registre, ouvertes seulement,
 format simple ; zéro ouverte = pas d'entrée — règle globale #4196). Une fois par jour suffit si le registre n'a
 pas bougé depuis l'entrée précédente (les fires de 3 h sont des cycles d'une même session).
+
+**Piège de format mesuré le 16/12 00:08Z** : l'organe (`collect_open_user_questions.py`, `question_kind`)
+n'accepte une entrée comme déclaration que si le corps **commence par le token `[ASK-USER]`** (pas de préfixe
+`##`), ou à défaut si le tag est exactement `ASK-USER` (le tag `ASK` seul ne suffit pas). Une entrée titrée
+`## [ASK-USER] …` taguée `ASK` est restée invisible : l'organe relisait l'entrée précédente du journal. Postée
+avec un `content` commençant par `[ASK-USER] …` et `tags: ["ASK-USER"]`, elle est lue `live`, `parts [2, 2]`,
+7 ouvertes + 1 close, 0 avertissement. **Toujours relire l'organe après la pose** (`--json` : `entry_ts` ≈
+heure du post, `source: live`, nombre d'éléments = compte annoncé, ma lane absente des warnings).
