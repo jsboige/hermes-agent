@@ -479,6 +479,23 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       `%TEMP%\hermes-key-transfer-20261215\` (9 fichiers : 2 portaient l'ancienne clé, 1 la nouvelle) et `/tmp/hh-dryrun` du
       conteneur. À chaque feu : vérifier que `/opt/data/backups/` ne contient plus que `auto-20261215-192121.tar.gz` +
       `config/` (5 fichiers) + `skills/`.
+- [ ] **Compression de contexte — le modèle auxiliaire `glm-4.5-air` est mort au hub (inscrit feu 16/12 11:53Z ; CRAN DU
+      PROCHAIN FEU).** `auxiliary.compression` = `zai` / `glm-4.5-air` (bloc écrit par `hermes-restore-config.sh`) répond 502
+      « All 2 providers failed » ou rend un résumé tronqué. Mesuré 16/12 00:00→12:20Z (télémétrie `"event":"compression_attempt"`
+      de `agent.log`) : **18 tentatives = 5 réussies par repli sur le modèle principal (4 à 5 min chacune) + 12 abandonnées
+      `summary_truncated_failure` (~25 s) + 1 `stall_interrupted` (300 s) ; 588 s perdues sur 6 sessions** ; lignes « Auxiliary
+      compression: server error on zai » : 6 le 13/12, 43 le 14/12, 16 le 15/12, 26 le 16/12 ; 0 run perdu. Antérieur à la
+      bascule de clé. **Garde-fou avant tout geste** : le déclenchement dépend du contexte du modèle auxiliaire
+      (`effective_threshold` 202 752 jetons ; 1 048 576 pour le modèle principal) — retirer ou changer ce modèle peut repousser
+      la compression et laisser les sessions gonfler (coût, mur de 5 h). Ordre : (1) lire la config amont (loggers
+      `agent.conversation_compression`, `agent.context_compressor`, `agent.auxiliary_client` ; clés `compression.*` et
+      `auxiliary.*` des défauts) ; (2) mesurer sur 24 h glissantes (abandons, durées, jetons avant/après) ; (3) décision écrite
+      (changer seulement le modèle en gardant le seuil, ou corriger le plafond du résumé) ; (4) dry-run sur copie, sauvegarde
+      datée, config vivante et script de restore dans le même geste, vérification par le chargeur réel ; (5) annonce sur
+      `workspace-hermes-agent` avant. Lire d'abord la réponse du pair claudish à la question posée le 16/12 12:21Z
+      (`hermes-reply-claudish-compression-20261216T1222Z` : avenir de `glm-4.5-air` pour `hermes-bot`, accès à un petit modèle
+      rapide). **À chaque feu d'ici là** : compter les abandons du jour et rapporter le chiffre dans le STATUS.
+
 - [ ] **Phase D roo-state-manager — le gel G: touchera NOS backups (inscrit fire 23:34Z 03/11 ; DATES REPORTÉES 05/11 18:03Z)** :
       calendrier flotte révisé (global 18:03Z) : **« Bascule PG #4131 : date 05/11 18:00Z NON TENUE »** — messages et
       registre gelés > 46 h, inventories actif ; nouvelle séquence : **merge 07/11 12:00Z, rebuild flotte 07/11 18:00Z,
