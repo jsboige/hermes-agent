@@ -254,6 +254,38 @@ stt:
     api_key: "${STT_API_KEY}"
 EOF
 
+# 2b. ai-01 seat (HERMES_MAIN_MODEL set): compression via the claudish route, reasoning off.
+# 2026-12-17 (feu 23:53Z). glm-4.5-air on the hub dies in bursts during the z.ai plan walls
+# (HTTP 502 all_providers_failed — its second stage is a dead OpenRouter 401), and every
+# compression pays the failed detour before falling back to the main model, which then
+# truncates mid-summary during the same walls (finish_reason=length): 15 aborts / 34 attempts
+# over 24 h (15/12 18:45Z -> 16/12 22:30Z), 0 run lost. Measured 17/12 in a dry-run on a copy
+# through the real code path: custom:claudish/glm-5.3 on the Messages wire -> HTTP 200,
+# finish=stop, 9,029 completion tokens with reasoning_effort none (18,706 with reasoning on).
+# The OpenAI wire caps the same summary at 4,096 tokens (all burned in reasoning, 0 content):
+# never route compression through /v1/chat/completions. The trigger is PINNED to the old aux
+# window (202,752 tokens) so the cadence does not move; the 0.24 threshold the 1c step writes
+# never applied on this seat (no yq in the image, and no `  threshold: 0.5` line to sed).
+# po-2026 (HERMES_MAIN_MODEL unset) is untouched.
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+python3 - "$DATA/config.yaml" << 'PYEOF'
+import sys
+from ruamel.yaml import YAML
+p = sys.argv[1]
+y = YAML(typ="rt")
+d = y.load(open(p, encoding="utf-8"))
+aux = d.setdefault("auxiliary", {})
+comp = dict(aux.get("compression") or {})
+comp["provider"] = "custom:claudish"
+comp["model"] = "glm-5.3"
+comp["reasoning_effort"] = "none"
+aux["compression"] = comp
+d.setdefault("compression", {})["threshold_tokens"] = 202752
+y.dump(d, open(p, "w", encoding="utf-8"))
+print("     auxiliary.compression -> custom:claudish/glm-5.3 (reasoning_effort none), compression.threshold_tokens=202752")
+PYEOF
+fi
+
 # 3b. MCP servers — detect if ai-01 proxy is available, fallback to local
 # Boot race (measured ai-01 2026-10-16 21:12Z): hermes and the proxy container
 # start together after a machine reboot; a single-shot probe can fire before the
@@ -1131,6 +1163,13 @@ elif [ -n "${HERMES_MAIN_MODEL:-}" ]; then
     FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
     [ "$FB_COUNT" = "0" ] && check "Fallback chain (fallback_providers, root level)" "OK (none: HERMES_FALLBACK_MODEL unset)" || check "Fallback chain" "count=$FB_COUNT (expected 0)"
 fi
+# Compression route (ai-01, 2026-12-17, step 2b): aux compression on the claudish route, reasoning off, trigger pinned.
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    AUXC=$(awk '/^auxiliary:/{f=1} f&&/^  compression:/{g=1} g{print} g&&/reasoning_effort:/{exit}' "$DATA/config.yaml")
+    [[ "$AUXC" == *'custom:claudish'* && "$AUXC" == *'reasoning_effort: "none"'* ]] && check "Aux compression route" "OK (custom:claudish/glm-5.3, reasoning off)" || check "Aux compression route" "unexpected: $(echo "$AUXC" | tr '\n' ' ')"
+    THR=$(grep -c '^  threshold_tokens: 202752' "$DATA/config.yaml" || true)
+    [ "$THR" = "1" ] && check "Compression trigger pin (threshold_tokens)" "OK (202752)" || check "Compression trigger pin" "count=$THR (expected 1)"
+fi
 
 # YAML valid (no duplicate keys)
 DUP_AUX=$(grep -c '^auxiliary:' "$DATA/config.yaml")
@@ -1144,7 +1183,8 @@ else
 fi
 
 # Provider — claudish route (restored 2026-08-07): main provider is anthropic.
-# Auxiliary providers stay on zai (compression, image, browser, web).
+# Auxiliary providers stay on zai (image, browser, web); compression is on custom:claudish
+# on the ai-01 seat only (step 2b, 2026-12-17).
 PROV=$(grep '^  provider:' "$DATA/config.yaml" | head -1)
 [[ "$PROV" == *anthropic* ]] && check "Provider (main=anthropic)" "OK" || check "Provider" "got: $PROV"
 

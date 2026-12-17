@@ -479,22 +479,28 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       `%TEMP%\hermes-key-transfer-20261215\` (9 fichiers : 2 portaient l'ancienne clé, 1 la nouvelle) et `/tmp/hh-dryrun` du
       conteneur. À chaque feu : vérifier que `/opt/data/backups/` ne contient plus que `auto-20261215-192121.tar.gz` +
       `config/` (5 fichiers) + `skills/`.
-- [ ] **Compression de contexte — le modèle auxiliaire `glm-4.5-air` est mort au hub (inscrit feu 16/12 11:53Z ; CRAN DU
-      PROCHAIN FEU).** `auxiliary.compression` = `zai` / `glm-4.5-air` (bloc écrit par `hermes-restore-config.sh`) répond 502
-      « All 2 providers failed » ou rend un résumé tronqué. Mesuré 16/12 00:00→12:20Z (télémétrie `"event":"compression_attempt"`
-      de `agent.log`) : **18 tentatives = 5 réussies par repli sur le modèle principal (4 à 5 min chacune) + 12 abandonnées
-      `summary_truncated_failure` (~25 s) + 1 `stall_interrupted` (300 s) ; 588 s perdues sur 6 sessions** ; lignes « Auxiliary
-      compression: server error on zai » : 6 le 13/12, 43 le 14/12, 16 le 15/12, 26 le 16/12 ; 0 run perdu. Antérieur à la
-      bascule de clé. **Garde-fou avant tout geste** : le déclenchement dépend du contexte du modèle auxiliaire
-      (`effective_threshold` 202 752 jetons ; 1 048 576 pour le modèle principal) — retirer ou changer ce modèle peut repousser
-      la compression et laisser les sessions gonfler (coût, mur de 5 h). Ordre : (1) lire la config amont (loggers
-      `agent.conversation_compression`, `agent.context_compressor`, `agent.auxiliary_client` ; clés `compression.*` et
-      `auxiliary.*` des défauts) ; (2) mesurer sur 24 h glissantes (abandons, durées, jetons avant/après) ; (3) décision écrite
-      (changer seulement le modèle en gardant le seuil, ou corriger le plafond du résumé) ; (4) dry-run sur copie, sauvegarde
-      datée, config vivante et script de restore dans le même geste, vérification par le chargeur réel ; (5) annonce sur
-      `workspace-hermes-agent` avant. Lire d'abord la réponse du pair claudish à la question posée le 16/12 12:21Z
-      (`hermes-reply-claudish-compression-20261216T1222Z` : avenir de `glm-4.5-air` pour `hermes-bot`, accès à un petit modèle
-      rapide). **À chaque feu d'ici là** : compter les abandons du jour et rapporter le chiffre dans le STATUS.
+- [x] **Compression de contexte — route auxiliaire basculée sur `custom:claudish` / `glm-5.3`, raisonnement coupé (fait 17/12
+      ~00:57Z, feu 16/12 23:53Z ; reste = suivre la tenue).** Mesure 24 h avant (15/12 18:45Z→16/12 22:30Z, télémétrie
+      `"event":"compression_attempt"` d'`agent.log`) : **34 tentatives = 16 commitées en repli sur le modèle principal
+      (20–490 s) + 15 `summary_truncated_failure` + 1 `stall_interrupted` + 1 `commit_fence_cancelled` + 1 `llm_summary`** ;
+      0 run perdu ; ~1,6 h de temps de compression. Mécanisme lu dans le code amont : (a) le déclencheur est **dicté par la
+      fenêtre du modèle auxiliaire** (`_apply_threshold_tokens_cap` : 202 752 au lieu de 524 288) ⇒ changer de modèle change
+      le seuil — d'où le pin `compression.threshold_tokens: 202752` ; (b) le repli passe par le fil `anthropic_messages` du
+      hub SANS `max_tokens` et se coupe en `finish_reason=length` pendant les murs du plan z.ai ; (c) le **fil OpenAI**
+      (`/v1/chat/completions`) du hub plafonne à 4 096 jetons brûlés en raisonnement (0 contenu) — **ne jamais y router la
+      compression** ; (d) `reasoning_effort: none` sur une route auxiliaire explicite active la « fast lane »
+      (`resolve_compression_fast_lane`) ⇒ `reasoning: {enabled: false}` accepté sur le fil Messages (sonde : 9 913 jetons /
+      121 s contre 18 706 / 193 s raisonnement actif ; dry-run code réel : 200, `finish=stop`, 9 029 jetons).
+      **Gestes** : sauvegardes datées `config.yaml.bak-20261217T0056Z-pre-compression-claudish` +
+      `restore-config.sh.bak-…` dans `/opt/data/backups/config/` ; config vivante `auxiliary.compression: {provider:
+      "custom:claudish", model: "glm-5.3", reasoning_effort: "none"}` + `compression.threshold_tokens: 202752` ;
+      `hermes-restore-config.sh` **étape 2b** (gate `HERMES_MAIN_MODEL`, contrôle au boot) + copie volume synchronisée
+      (sha256 `cfa99fe07f916282` = dépôt) ; annonce `[INFO]` sur `workspace-hermes-agent` à 00:56Z ; **aucun redémarrage**
+      (`load_config` à signature de fichier, relu par run). **Effet mesuré 00:57→11:53Z : 9/9 compressions commitées**
+      (`aux_provider=custom:claudish`, `fallback_used=false`, 0 troncature, 0 « All 2 providers failed », durées 37–242 s,
+      seuil 202 752 inchangé). Réponse au pair claudish (`po2025-claudish-reply-hermes-compression-20261216T1352Z`) :
+      échecs par salves pendant les murs 5 h du plan z.ai, Swift 1.5 possible mais fenêtre plus petite ⇒ refusée (le seuil
+      en dépend). **Au prochain feu** : comptage des abandons du jour (attendu 0 hors mur) + durée max d'un appel aux.
 
 - [ ] **Phase D roo-state-manager — le gel G: touchera NOS backups (inscrit fire 23:34Z 03/11 ; DATES REPORTÉES 05/11 18:03Z)** :
       calendrier flotte révisé (global 18:03Z) : **« Bascule PG #4131 : date 05/11 18:00Z NON TENUE »** — messages et
