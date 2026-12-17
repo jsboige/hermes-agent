@@ -173,6 +173,8 @@ Three config loaders exist — know which one you're in:
 ## Deployment (po-2026)
 
 > **Seat on hold since 2026-11-24.** The production Hermes bot runs on the `ai-01` seat; the container `hermes` on po-2026 is stopped **on purpose** (exit 0, `FinishedAt` 2026-11-24T18:44:56Z) and must **never** be started or restarted while the hold lasts. The commands in this section describe the deployment as it ran before the hold. From this seat, during the hold: no Docker or container start, no scheduled-task change, no volume, credential or routing change, no automatic restore. The dated state is on the RooSync dashboard `workspace-hermes-agent`; the continuity plan belongs to the `ai-01:hermes-agent` seat.
+>
+> **Freeze on service cuts since 2026-12-17 (user decision, 13:49Z).** A UAC window on po-2024 stopped the model relay of that seat at 13:38Z before an independent path was back, and its script crashed with every agent of the seat left without a model. The user froze every window that cuts a model relay or a service (Docker Desktop, containers, WSL, relay) on every seat until a new order from them, and told every lane to review its own gestures on the same two points: nothing cuts the model path of a seat before an independent path is restored **and proved in service**; whoever cuts must be able to repair without what they cut. The rules as written, and what each lane must publish on its `machine` dashboard, are in `po2024-maint-fenetre-relais-regles-20261217T1425Z` on the RooSync `global` dashboard. This lane holds no UAC kit and no gesture that cuts a service; acknowledged on the `machine` dashboard (`po2026-ack-mandat-gel-20261217T1613Z`).
 
 ### Container
 
