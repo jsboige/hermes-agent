@@ -172,9 +172,11 @@ Three config loaders exist — know which one you're in:
 
 ## Deployment (po-2026)
 
+> **Seat on hold since 2026-11-24.** The production Hermes bot runs on the `ai-01` seat; the container `hermes` on po-2026 is stopped **on purpose** (exit 0, `FinishedAt` 2026-11-24T18:44:56Z) and must **never** be started or restarted while the hold lasts. The commands in this section describe the deployment as it ran before the hold. From this seat, during the hold: no Docker or container start, no scheduled-task change, no volume, credential or routing change, no automatic restore. The dated state is on the RooSync dashboard `workspace-hermes-agent`; the continuity plan belongs to the `ai-01:hermes-agent` seat.
+
 ### Container
 
-- **Image:** `hermes-agent:s6-20260528` (local build from fork, NOT upstream pull)
+- **Image:** `hermes-agent:s6-sync-20261006` (local build from the fork after the upstream sync of 2026-10-06, NOT upstream pull; id `5ac66819cc75`, built 2026-10-07)
 - **PID 1:** `s6-svscan` (s6-overlay v3.2.3.0, replaces old tini/gosu)
 - **User:** `hermes` (UID 10000) via `s6-setuidgid`
 - **Volume:** `C:\Users\jsboi\.hermes` → `/opt/data` (persistent across rebuilds)
@@ -189,7 +191,7 @@ docker run -d --name hermes `
   -v C:\dev\roo-extensions\mcps\internal\servers\roo-state-manager:/opt/roo-state-manager:ro `
   --add-host=host.docker.internal:host-gateway `
   -p 9120:9119 `
-  hermes-agent:s6-sync-20260602 gateway run
+  hermes-agent:s6-sync-20261006 gateway run
 ```
 
 **NOTE:** Use PowerShell (not Git Bash) for `docker run` — Git Bash path conversion breaks `-v` mount targets.
@@ -294,8 +296,10 @@ Plus modifications to `docker/main-wrapper.sh` (shebang + HOME override — see 
 
 ### Rollback
 
+Not during the hold: this starts a container (see the hold note at the top of this section). Measured 2026-12-16 with `docker images` (read-only): `pre-sync-20260602` and `s6-sync-20260602` no longer exist on this host — the local tags are `s6-sync-20260823`, `s6-sync-20260906` and `s6-sync-20261006`.
+
 ```powershell
-# If new image is broken, restore previous image:
+# If the current image (s6-sync-20261006) is broken, restore the previous one:
 docker stop hermes
 docker rm hermes
 docker run -d --name hermes `
@@ -304,7 +308,7 @@ docker run -d --name hermes `
   -v C:\dev\roo-extensions\mcps\internal\servers\roo-state-manager:/opt/roo-state-manager:ro `
   --add-host=host.docker.internal:host-gateway `
   -p 9120:9119 `
-  hermes-agent:pre-sync-20260602 gateway run
+  hermes-agent:s6-sync-20260906 gateway run
 ```
 
 ### Backup protocol
