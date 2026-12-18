@@ -23,8 +23,10 @@
       THREAD-FAIL  — the body contains the malformed-tool-call marker string.
       SHORT-OUTPUT — `Response Characters` below MinChars. The shortest real
                      report measured is 152 chars; a run that produced nothing
-                     meaningful is a few dozen. A response that is exactly `[SILENT]`
-                     (an idle cycle, e.g. ping-intercom) is exempt.
+                     meaningful is a few dozen. An idle cycle is exempt by the
+                     scheduler's OWN silence rule, ported in full (2026-12-18):
+                     [SILENT] / SILENT / NO_REPLY and every shape the scheduler
+                     suppresses, never a re-implementation of a fraction of it.
       SEARCH-DUMP  — the final response ends in raw web-search results (numbered
                      bold titles, each followed by an indented non-GitHub URL):
                      the turn stopped right after a search, with no report.
@@ -148,11 +150,9 @@ $RunErrorPattern = '(?ms)^## Error\s*$.*?Traceback \(most recent call last\)'
 # so a real report listing PR links on their own line cannot match.
 $SearchHitPattern = '(?m)^\d+\. \*\*.+\*\*[ \t]*\r?\n[ \t]+https?://(?!github\.com)\S+'
 $SearchDumpMinHits = 3
-# One silence marker holding a whole line: optional symmetric markdown wrap (*, **, `,
-# ```) around optional brackets. The line must hold nothing else — "Silent retry
-# succeeded" and "voir [SILENT] la consigne" are content. Case is handled by (?i) at
-# the use site.
-$SilentToken = '(?:\*{0,2}|`{1,3})?\[?(?:SILENT|NO_REPLY|NO REPLY)\]?(?:\*{0,2}|`{1,3})?'
+# An idle cycle is exempt by the scheduler's own silence rule, ported in full since
+# 2026-12-18 in Test-SchedulerSilence (see the block above). History of the port:
+# until then a single regex peeled only * / ** / backticks.
 # Final response that is a TRUNCATED REASONING TAIL (measured 2026-11-06 09:37Z,
 # pr-review): the model's mid-work thinking — "Tier-âgé : … Vérifions d'abord si
 # le top #24116/#24534 ont des reviews … (non-clusterManager)." — became the run's
@@ -251,6 +251,226 @@ function Get-JobNameMap {
     return $map
 }
 
+# --- scheduler silence rule, PORTED (2026-12-18) ---
+# The scheduler decides silence with one matcher:
+# cron/scheduler.py _is_cron_silence_response -> gateway/response_filters.py
+# is_autonomous_silence_response. Until 2026-12-18 this organ re-implemented a fraction
+# of it with a single regex that peeled only * / ** / backticks. On 24 shapes that regex
+# flagged 16: 9 the scheduler itself treats as silence (padded or damaged markers,
+# bracketed prefix, fenced code span, invisible characters, CJK), 2 near-markers
+# (<SILENT>) and 5 of real content. Measured case: 17/12 17:44:50Z on inbox-poll the
+# model wrote <SILENT> (8 chars) and this organ raised SHORT-OUTPUT + a Telegram alert
+# at 18:11:02Z for a healthy idle cycle. NB a "suppressed" delivery_outcome in
+# executions.db proves nothing here: inbox-poll delivers to `local`, so every one of
+# its runs reads "suppressed" whatever the response was.
+# The functions below are a line-for-line port of the image's matcher
+# (hermes-agent:sync-20261203), parity-proven against the real function. When the
+# image changes that rule, this port must follow: re-run the parity harness.
+# ASCII ONLY in this block: the file has no BOM and PS 5.1 reads it as ANSI, so the
+# CJK markers are built from code points instead of being written as literals.
+
+function Get-SilenceRule {
+    # LIVE_GATEWAY_SILENT_MARKERS, _BRACKETED_SILENCE_MARKERS (the bracketed subset,
+    # which drives the prefix rule) and _MARKER_LENGTH_CAP.
+    $jing = ([string][char]0x9759) + [string][char]0x9ED8      # "silent", zh-Hans
+    $chenmo = ([string][char]0x6C89) + [string][char]0x9ED8     # "silence", zh-Hans
+    $shenhe = ([string][char]0x5BA1) + [string][char]0x6838     # "reviewed": a lane's drifted label
+    return @{
+        Markers   = @('[SILENT]', 'SILENT', 'NO_REPLY', 'NO REPLY', "[$jing]", $jing, "[$chenmo]", $chenmo, "[$shenhe]", $shenhe)
+        Bracketed = @('[SILENT]', "[$jing]", "[$chenmo]", "[$shenhe]")
+        Cap       = 64
+    }
+}
+
+function Remove-FormatChars {
+    # _strip_format_characters: Unicode format characters (category Cf) are dropped.
+    param([string]$Text)
+    if ($null -eq $Text) { return '' }
+    return [regex]::Replace($Text, '\p{Cf}', '')
+}
+
+function Get-CanonicalCandidate {
+    # _canonical_silence_candidate: Cf dropped, trimmed, upper-cased, whitespace runs
+    # collapsed, then whitespace hugging the inside of square brackets dropped.
+    param([string]$Text)
+    $s = (Remove-FormatChars $Text).Trim().ToUpperInvariant()
+    $s = [regex]::Replace($s, '\s+', ' ')
+    $s = [regex]::Replace($s, '\[\s+', '[')
+    $s = [regex]::Replace($s, '\s+\]', ']')
+    return $s
+}
+
+function Test-EdgePunct {
+    # _is_edge_punctuation: any punctuation, except the structural square brackets
+    # (so a malformed "[SILENT" cannot become "SILENT").
+    param([char]$Char)
+    # .NET names the categories OtherPunctuation / DashPunctuation / OpenPunctuation ... :
+    # the test is on the SUFFIX (Python: category startswith "P").
+    if ($Char -eq [char]'[' -or $Char -eq [char]']') { return $false }
+    return [System.Globalization.CharUnicodeInfo]::GetUnicodeCategory($Char).ToString().EndsWith('Punctuation')
+}
+
+function Remove-EdgePunct {
+    # _strip_edge_silence_punctuation: "<SILENT>", "*NO_REPLY*", ".NO_REPLY", "(SILENT)".
+    param([string]$Text)
+    $s = 0
+    $e = $Text.Length
+    while ($s -lt $e -and (Test-EdgePunct ([char]$Text[$s]))) { $s++ }
+    while ($e -gt $s -and (Test-EdgePunct ([char]$Text[$e - 1]))) { $e-- }
+    return $Text.Substring($s, $e - $s).Trim()
+}
+
+function Test-IntentionalSilence {
+    # is_intentional_silence_response: the whole text IS a marker (marker-sized).
+    param([string]$Text)
+    $rule = Get-SilenceRule
+    $stripped = $Text.Trim()
+    if ($stripped.Length -eq 0 -or $stripped.Length -gt $rule.Cap) { return $false }
+    $forms = @($stripped)
+    $depunctuated = Remove-EdgePunct $stripped
+    if ($depunctuated -ne $stripped) { $forms += $depunctuated }
+    foreach ($f in $forms) {
+        $c = Get-CanonicalCandidate $f
+        foreach ($m in $rule.Markers) {
+            if ([string]::Equals($c, $m, [StringComparison]::Ordinal)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Remove-CodeWrap {
+    # _strip_code_wrap: a whole-value fenced block, then symmetric inline backtick runs.
+    param([string]$Text)
+    $t = $Text.Trim()
+    $fence = '```'
+    if ($t.Length -ge 6 -and $t.StartsWith($fence, [StringComparison]::Ordinal) -and $t.EndsWith($fence, [StringComparison]::Ordinal)) {
+        $inner = $t.Substring(3, $t.Length - 6)
+        $nl = $inner.IndexOf("`n", [StringComparison]::Ordinal)
+        if ($nl -ge 0) { $inner = $inner.Substring($nl + 1) }
+        $t = $inner.Trim()
+    }
+    $bt = [char]'`'
+    while ($t.Length -ge 2 -and $t[0] -eq $bt -and $t[$t.Length - 1] -eq $bt) {
+        $t = $t.Trim($bt).Trim()
+    }
+    return $t
+}
+
+function Get-LeadingCodeSpan {
+    # _strip_leading_code_span: content of a leading inline code span, as in
+    # "`[SILENT]` note"; the text itself when there is none, or when the span
+    # crosses a line (a fenced block opening with the marker is content).
+    param([string]$Text)
+    $bt = [string][char]'`'
+    if (-not $Text.StartsWith($bt, [StringComparison]::Ordinal)) { return $Text }
+    $run = $Text.Length - $Text.TrimStart([char]'`').Length
+    $close = $Text.IndexOf(($bt * $run), $run, [StringComparison]::Ordinal)
+    if ($close -lt 0) { return $Text }
+    $segment = $Text.Substring($run, $close - $run)
+    if ($segment.IndexOf("`n", [StringComparison]::Ordinal) -ge 0) { return $Text }
+    return $segment.Trim()
+}
+
+function Test-WithinOneEdit {
+    # _within_one_edit: optimal-string-alignment distance <= 1 (one dropped, extra,
+    # replaced or swapped letter).
+    param([string]$A, [string]$B)
+    if ([Math]::Abs($A.Length - $B.Length) -gt 1) { return $false }
+    if ($A.Length -eq $B.Length) {
+        $diffs = @()
+        for ($i = 0; $i -lt $A.Length; $i++) { if ($A[$i] -ne $B[$i]) { $diffs += $i } }
+        if ($diffs.Count -le 1) { return $true }
+        return ($diffs.Count -eq 2 -and $diffs[1] -eq ($diffs[0] + 1) -and $A[$diffs[0]] -eq $B[$diffs[1]] -and $A[$diffs[1]] -eq $B[$diffs[0]])
+    }
+    $short = $A
+    $long = $B
+    if ($A.Length -gt $B.Length) { $short = $B; $long = $A }
+    for ($i = 0; $i -lt $long.Length; $i++) {
+        if (($long.Substring(0, $i) + $long.Substring($i + 1)) -ceq $short) { return $true }
+    }
+    return $false
+}
+
+function Test-DamagedSilentMarker {
+    # _is_damaged_silent_marker: a whole reply that is [SILENT] damaged in transit or
+    # by the model's own typing ("[", "[S", "[SLENT]", "[SLIENT]", "[ SILENT ]").
+    # "[URGENT]", "[SILVER]" and "[SLENT] extra words" are not that shape.
+    param([string]$Text)
+    $rule = Get-SilenceRule
+    $form = (Remove-FormatChars $Text).Normalize([System.Text.NormalizationForm]::FormKC).ToLowerInvariant()
+    $form = Remove-EdgePunct (Remove-CodeWrap $form)
+    if ($form.Length -gt $rule.Cap) { return $false }
+    $m = [regex]::Match($form, '\A\[\s*([^\s\[\]]*)\s*(\]?)\z')
+    if (-not $m.Success) { return $false }
+    $letters = $m.Groups[1].Value
+    $closed = ($m.Groups[2].Value -eq ']')
+    if (-not $closed -and 'silent'.StartsWith($letters, [StringComparison]::Ordinal)) { return $true }
+    return (Test-WithinOneEdit $letters 'silent')
+}
+
+function Test-SchedulerSilence {
+    # is_autonomous_silence_response: True when the scheduler suppresses the delivery.
+    # Whole response, its first non-blank line or its last one holds nothing but a
+    # marker; or a bracketed marker opens the response ("[SILENT] nothing new this
+    # tick"); or the whole reply is a damaged marker. A token buried mid-sentence is
+    # content.
+    param([string]$Text)
+    $stripped = (Remove-FormatChars $Text).Trim()
+    if ($stripped.Length -eq 0) { return $false }
+    $lines = @([regex]::Split($stripped, '\r\n|[\n\r\v\f\x85  \x1c\x1d\x1e]') | Where-Object { $_.Trim().Length -gt 0 })
+    $rule = Get-SilenceRule
+    $head = Get-CanonicalCandidate (Get-LeadingCodeSpan $stripped)
+    foreach ($b in $rule.Bracketed) {
+        if ($head.StartsWith($b, [StringComparison]::Ordinal)) { return $true }
+    }
+    if (Test-DamagedSilentMarker $stripped) { return $true }
+    $candidates = @($stripped, $lines[0], $lines[$lines.Count - 1])
+    foreach ($c in $candidates) {
+        if ((Test-IntentionalSilence $c) -or (Test-IntentionalSilence (Remove-CodeWrap $c))) { return $true }
+    }
+    return $false
+}
+
+function Test-NearSilentMarker {
+    # NOT part of the scheduler's rule, and deliberately so. A whole response (or its
+    # first / last non-blank line) that is nothing but the token, optionally wrapped in
+    # a SYMMETRIC pair of 1-2 non-word, non-bracket characters: "<SILENT>", "~~SILENT~~".
+    # The scheduler treats "<" and ">" as math symbols, not punctuation, so it does NOT
+    # strip them: on a lane that delivers to a chat it sends "<SILENT>" as content; on a
+    # local-delivery lane nothing leaves the run either way. For THIS organ the only
+    # question is "idle cycle or dead run?": a run whose whole response is that token is
+    # an idle cycle, so it is exempt from SHORT-OUTPUT and logged NEAR-SILENT instead
+    # (the rate is the data). Measured once in the retained corpus (17/12 17:44:50Z,
+    # inbox-poll, 8 chars) against 49 exact markers.
+    param([string]$Text)
+    $t = (Remove-FormatChars $Text).Trim()
+    if ($t.Length -eq 0 -or $t.Length -gt 64) { return $false }
+    $lines = @([regex]::Split($t, '\r\n|[\n\r\v\f\x85  \x1c\x1d\x1e]') | Where-Object { $_.Trim().Length -gt 0 })
+    $pattern = '\A([^\w\s\[\]]{1,2})?[ \t]*\[?(?:SILENT|NO_REPLY|NO REPLY)\]?[ \t]*(?(1)[^\w\s\[\]]{1,2})\z'
+    foreach ($c in @($t, $lines[0], $lines[$lines.Count - 1])) {
+        if ([regex]::IsMatch($c.Trim(), $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# job-id -> delivery target (local | platform:chat), same source as the lane names.
+# Only used to word the NEAR-SILENT log line: on a non-local lane the scheduler would
+# SEND the unrecognized shape as content.
+function Get-JobDeliverMap {
+    $map = @{}
+    $jobsFile = Join-Path $HermesHome "cron\jobs.json"
+    if (-not (Test-Path $jobsFile)) { return $map }
+    try {
+        $raw = Get-Content $jobsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $jobs = if ($raw -is [array]) { $raw } elseif ($raw.jobs) { $raw.jobs } else { @() }
+        foreach ($j in $jobs) {
+            $id = "$($j.id)"
+            if ($id) { $map[$id] = "$($j.deliver)" }
+        }
+    } catch { }
+    return $map
+}
+
 # --- setup ---
 
 $now = [datetime]::UtcNow
@@ -264,6 +484,7 @@ $state = Get-State
 $seen = @()
 if ($state.SeenFiles) { $seen = @($state.SeenFiles) }
 $jobNames = Get-JobNameMap
+$jobDeliver = Get-JobDeliverMap
 
 # --- scan reports ---
 
@@ -273,6 +494,15 @@ $failures = @()
 foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction SilentlyContinue)) {
     $jobId = $dir.Name
     $label = if ($jobNames.ContainsKey($jobId)) { $jobNames[$jobId] } else { $jobId }
+    # How the NEAR-SILENT line is worded (Test-NearSilentMarker): only a lane that
+    # delivers to a chat would let the unrecognized shape out of the run.
+    $deliver = if ($jobDeliver.ContainsKey($jobId)) { $jobDeliver[$jobId] } else { '' }
+    $nearLevel = 'INFO'
+    $nearNote = ''
+    if ($deliver -and $deliver -ne 'local') {
+        $nearLevel = 'WARN'
+        $nearNote = " - the lane delivers to '$deliver', so the scheduler would send it as content"
+    }
 
     $reports = Get-ChildItem -Path $dir.FullName -Filter "*.md" -File -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTimeUtc -ge $cutoff }
@@ -316,7 +546,8 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
             $m = [regex]::Match($body, 'Response Characters:\*{0,2}\s*(\d+)')
             if ($m.Success) {
                 $chars = [int]$m.Groups[1].Value
-                # An idle cycle is the SCHEDULER's own silence rule (cron/scheduler.py
+                # An idle cycle is the SCHEDULER's own silence rule, ported in full since
+                # 2026-12-18 (Test-SchedulerSilence, above). The rule (cron/scheduler.py
                 # _is_cron_silence_response -> gateway/response_filters.py
                 # is_autonomous_silence_response): [SILENT] — or the bracketless SILENT /
                 # NO_REPLY / NO REPLY a model emits when it drops the brackets — as the
@@ -328,9 +559,14 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
                 # "SILENT") -> 2 SHORT-OUTPUT verdicts, 1 Telegram alert for nothing.
                 # Only the SHORT-OUTPUT floor is concerned: the other signals (THREAD-FAIL,
                 # RUN-ERROR, ...) are checked before, on their own markers.
-                $silent = ($response -match ('(?is)\A## Response\s*' + $SilentToken + '\s*\z')) -or
-                    ($response -match ('(?is)\A## Response\s*' + $SilentToken + '[ \t]*\r?\n')) -or
-                    ($response -match ('(?is)(?:\A|\r?\n)[ \t]*' + $SilentToken + '[ \t]*\s*\z'))
+                $finalText = $response -replace '(?s)\A## Response', ''
+                $silent = Test-SchedulerSilence $finalText
+                if (-not $silent -and (Test-NearSilentMarker $finalText)) {
+                    # Idle cycle assumed (see Test-NearSilentMarker): exempt from the
+                    # floor, but said - this shape is NOT in the scheduler's rule.
+                    $silent = $true
+                    Write-Log ("NEAR-SILENT — {0} ({1}): the response is a marker shape the scheduler does NOT recognize{2}" -f $label, $r.Name, $nearNote) $nearLevel
+                }
                 if ($chars -lt $MinChars -and -not $silent) { $reason = "SHORT-OUTPUT" }
                 elseif ($chars -ge $TruncatedMinChars -and -not $silent -and $label -match 'pr-review' -and $response -notmatch $PrReviewContractPattern) { $reason = "TRUNCATED-REASONING" }
             }
