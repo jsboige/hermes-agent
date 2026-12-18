@@ -65,7 +65,9 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    au run pr-review 09:37:25Z, sans bilan, sans `## Error`, sans `[SILENT]` : le watchdog lisait « OK »
    pendant que le run avait posté ZÉRO review. Signal ajouté au cron-output-watchdog (scope pr-review,
    prédicat = absence de la ligne de bilan `N/N reviews posted/postées/publiées`, dry-run 1 détection
-   / 0 faux positif sur 26 h) ; au fire, un rapport pr-review long sans cette ligne = mort.
+   / 0 faux positif sur 26 h) ; au fire, un rapport pr-review long sans aucune ligne de bilan reconnue = mort
+   (le modèle reformule : le prédicat accepte depuis le 18/12 `avis|revues?|r[ée]visions?` + `livr[ée]s` — faux positif
+   mesuré au run 09:56:04Z, rapport complet « 2/3 avis livrés », 2 avis neufs vérifiés REST).
    **Dater un run = le NOM du fichier (UTC), JAMAIS `LastWriteTime` (heure LOCALE, UTC+1) — mesuré 29/10.** Le
    nom `2026-10-29_00-06-07.md` = fin de run à 00:06:07Z ; `LastWriteTime` lisait 01:06. Sélectionner la fenêtre
    en comparant les NOMS au fire précédent, pas `-newermt`/`LastWriteTime` : en triant sur le mtime on attribue

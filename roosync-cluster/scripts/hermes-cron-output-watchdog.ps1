@@ -174,7 +174,11 @@ $SearchDumpMinHits = 3
 # the noun "avis" AND the masculine participle "publiés", where the verb set only
 # knew the feminine "publiées". The bilan wording is an output format the model may
 # re-word: assert on it, never assume.
-$PrReviewContractPattern = '(?i)\d+\s*/\s*\d+\s+(?:reviews?|revues?|avis)\s+(?:posted|post[ée]e?s?|publi[ée]e?s?|[ée]mise?s?|envoy[ée]e?s?)'
+# The contract line is an OUTPUT FORMAT the model re-words: measured 2026-12-18 09:56:04Z,
+# a complete report ending "2/3 avis livres ... 2/2 revisions publiees + 1 revue completee"
+# (2 new reviews verified at REST) was flagged TRUNCATED-REASONING for want of the words
+# "revisions"/"livres" - same class as the [Hermes marker drift. Accept the wording variants.
+$PrReviewContractPattern = '(?i)\d+\s*/\s*\d+\s+(?:reviews?|revues?|avis|r[ée]visions?)\s+(?:posted|post[ée]e?s?|publi[ée]e?s?|[ée]mise?s?|envoy[ée]e?s?|livr[ée]e?s?)'
 $TruncatedMinChars = 300
 
 # --- helpers ---
