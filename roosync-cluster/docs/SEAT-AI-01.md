@@ -1,0 +1,309 @@
+# Hermes Seat on myia-ai-01 — Runbook
+
+**Created:** 2026-10-14 (by myia-ai-01:nanoclaw, on operator GO)
+**Doctrine:** po-2026 HS, no ETA → ai-01 seat is **interim primary**. When po-2026
+returns, its base restarts there and this seat becomes **failover** — never two
+active pollers on @MyIAHermesBot.
+
+---
+
+## What is prepared (state at handoff)
+
+| Piece | Where | Status |
+|-------|-------|--------|
+| Fork clone | `D:\hermes-agent` (branch `seat/ai-01`) | ✅ cloned from jsboige/hermes-agent@main + seat commits |
+| Docker image | `hermes-agent:ai-01` | ✅ built from the fork (not the upstream image) |
+| Volume seed | `C:\Users\MYIA\.hermes` | ✅ config.yaml seed, SOUL.md (seat variant), cron/jobs.json (4 jobs), scripts/, .env.secrets |
+| Secrets | `roosync-cluster/config/.env.secrets` + volume copy | ✅ 6/7 filled from fleet sources (`D:\nanoclaw\.env`) — **TELEGRAM_BOT_TOKEN EMPTY** |
+| Seat compose | `roosync-cluster/docker/docker-compose.ai-01.yml` | ✅ windows shape (no host network), dashboard 127.0.0.1:9119 |
+
+Reachability validated from ai-01 Docker (2026-10-14): MCP proxy `192.168.0.47:9090` → 401 (UP,
+auth-gated — the exact class the restore probe accepts) ; claudish hub `192.168.0.50:3000` → model
+list (UP). No container-name conflict (`hermes`, `hermes-dashboard` free). Port 9119 free.
+
+### Secrets provenance (filled 2026-10-14)
+
+| Var | Source |
+|-----|--------|
+| `MCP_AUTH_TOKEN` | nanoclaw `MCP_PROXY_BEARER` (TBXark :9090, shared fleet bearer) |
+| `WHISPER_BEARER_TOKEN` | nanoclaw `ASR_API_KEY` (whisper-api.myia.io — same key as NanoClaw STT) |
+| `CLAUDISH_PROXY_KEY` | nanoclaw `ANTHROPIC_CUSTOM_HEADERS` x-proxy-key (64-hex, post-RX96). **Replaced 2026-12-15** by the DEDICATED scoped key `hermes-bot` (51 chars, delivered by myia-po-2025:claudish) — see "Dedicated hub key + exact main model" below |
+| `HERMES_MAIN_MODEL` (non-secret) | `glm-5.3` since 2026-12-15 — read by `hermes-restore-config.sh`: exact main model. Unset = previous route (`claude-sonnet-4-6` role name, no chain). The fallback chain is a separate opt-in: `HERMES_FALLBACK_MODEL` (unset since 16/12 00:10Z — see "Fallback removed" below) |
+| `GH_TOKEN_CLUSTERMANAGER` / `GH_TOKEN_JSBOIGEEPITA` / `GH_TOKEN_JSBOIGE` | nanoclaw `.env` (same values as the NanoClaw bot) |
+
+### The one missing secret — ⚠️ ACTION USER
+
+`TELEGRAM_BOT_TOKEN` for **@MyIAHermesBot** lived only in po-2026's `.env.secrets` (unreachable;
+not in nanoclaw, not in roo-extensions, not on G:). Recover it either way:
+
+- **Now:** Telegram → @BotFather → `/mybots` → @MyIAHermesBot → **API Token** (shows the current
+  token; no re-issue needed).
+- **Later:** at po-2026's return, read `C:\Users\jsboi\.hermes\.env.secrets` there.
+
+Fill it in **both** files: `D:\hermes-agent\roosync-cluster\config\.env.secrets` and
+`C:\Users\MYIA\.hermes\.env.secrets`. Without it the gateway boots, model+MCP validate, but the
+Telegram platform stays down (restore verification reports `TELEGRAM_BOT_TOKEN EMPTY`).
+
+---
+
+## Start (operator)
+
+```powershell
+cd D:\hermes-agent
+# 1. Boot the stack (gateway + dashboard) — first boot expands the default config in the volume
+docker compose -f roosync-cluster/docker/docker-compose.ai-01.yml up -d
+# 2. Wait ~60 s (config expansion + s6 services), then run the full restore (secrets, model
+#    routing claudish, MCP bridges, jobs directives, gh auth, verification)
+.\roosync-cluster\scripts\hermes-restore.ps1
+# 3. Apply
+docker restart hermes
+```
+
+`hermes-restore.ps1` requires Docker running, the `hermes` container to exist (step 1), and
+`roosync-cluster\config\.env.secrets` present — all true at handoff (after the token is filled).
+
+## Verify
+
+```powershell
+docker logs hermes --tail 30                                  # s6 services up, gateway connected
+docker exec hermes /opt/hermes/.venv/bin/hermes -z "Bonjour, qui es-tu ?"          # model via claudish
+docker exec hermes /opt/hermes/.venv/bin/hermes -z "Call roosync_dashboard with action list. Report dashboard count."   # MCP
+```
+
+Then DM @MyIAHermesBot any message — it must answer. First pr-review fire at the next :05/:35;
+first tour at the next `:37 */3`.
+
+### Expected verification output (restore script)
+
+All checks PASS except `Telegram state` until the token is filled. The cron block should report
+**4 jobs** (hermes-pr-review, hermes-cluster-tour, hermes-morning-brief, ping-intercom) with the
+#2505 / sequential / presence / README-totals directives injected (the script adds them to the
+bootstrap prompts automatically — anchors are in place).
+
+---
+
+## Bootstrap jobs (4) — cadence & coordination
+
+| Job | Schedule | Notes |
+|-----|----------|-------|
+| `hermes-pr-review` | `5,35 * * * *` | slots :00/:30 (recovery-doc offset :05/:35); NanoClaw's slots are NanoClaw's call — read them from its signed posts |
+| `hermes-cluster-tour` | `13 */12 * * *` | posts `[CLUSTER-HEALTH] T#N` on global every fire (po-2026 cadence and format, numbering continued from T#163; prompt source `roosync-cluster/prompts/hermes-cluster-tour.prompt.md`) |
+| `hermes-morning-brief` | `0 8 * * *` | 5-line bilan on Telegram |
+| `ping-intercom` | every 30 min | light coordination check, SILENT on RAS |
+
+**[ONLINE]** was posted on global by the seat (2026-10-14 11:37Z, then 17:02Z for the review lane
+only). NanoClaw keeps reviewing on all 4 slots (`0,15,30,45`, compensation since 2026-10-10) until it
+decides to revert to `15,45`; its gate also waits for Hermes Telegram. On 2026-10-15 the tour reported
+that revert as done from the plan alone (T#165) — the tour prompt now says another lane's state is
+reported only as measured (its signed posts or observed fires).
+
+## Phase 2 (after validation — NOT for first boot)
+
+1. **Self-check job** (12h, the durable surveillance layer 2): register the host status collector
+   first — `roosync-cluster/scripts/hermes-status-collector.ps1` as a Windows scheduled task
+   (30 min) writing `C:\Users\MYIA\.hermes\host-status\host-status.json`, copy
+   `roosync-cluster/prompts/hermes-self-check.prompt.md` into the volume `scripts/`, then
+   `inject_self_check_job.py` (idempotent). The job is po-2026-worded — adapt the seat name in the
+   prompt before injecting.
+2. **Watchdogs** (`hermes-mcp-watchdog.ps1`, `hermes-review-watchdog.ps1`,
+   `hermes-cron-output-watchdog.ps1`, registered with `register-host-watchdog.ps1`): po-2026 paths and
+   expectations — review each before registering on ai-01 (paths `C:\Users\jsboi\…` need
+   remapping to `C:\Users\MYIA\…`). Check for collisions with existing ai-01 scheduled tasks
+   (`NanoClaw-Watchdog`, `MCP-Chain-Watchdog`). Registered on ai-01: cron-output (:11/:41, 14/10), review
+   (:07/:37, 15/10), cluster-tour (:19/:49, 16/10 — after its `[WARN]` was moved from a direct `global.md`
+   write to a bus append). MCP watchdog: **not registered, by decision** (measured 16/10 16:4xZ):
+   - Its premise is gone. The running image no longer lets a bridge die after 5 failed reconnects:
+     `tools/mcp_tool_server_run.py` parks the server and self-probes every `_PARKED_RETRY_INTERVAL` = 300 s,
+     for an initial-connect failure too (`_park`, #16788 / #57129). A bridge comes back by itself within
+     ~5 min of the proxy's recovery. This was read in the code, not yet seen live: 0 `parking` lines in the
+     bot's logs since 14/10.
+   - Its Stage 1 is dead here. The pattern `hermes gateway run` matches no process in this container: the
+     gateway is PID 386, a python with `argv[0]='hermes'`. Every recovery would therefore go straight to
+     Stage 2 (`docker restart`) and kill in-flight jobs, while the bot heals on its own.
+   - The blind spot it never covered (bridge up, backend dead, incident 2026-08-12→15) is ai-01's
+     `MCP-Chain-Healthcheck` (roo-extensions; Ready, 0x0) plus routine check 6. No task named
+     `MCP-Chain-Watchdog` exists here.
+
+   At po-2026's return, check whether `Hermes-MCP-Watchdog` is still registered there. That image (06/10
+   sync) has the same parking, so the same reasoning probably applies. Verify it there before deciding.
+3. **Backup**: `hermes-backup.ps1` follows `%USERPROFILE%` (remapped 15/10), uses the local
+   `alpine:3.19`, always restarts the container (`try/finally`) and has `-DryRun`. It STOPS the bot:
+   run it when no job is in flight (`last_dispatch.dispatched_at` ≤ `last_run_at` for every enabled
+   job in `cron/jobs.json`) — pr-review runs 10-30 min every 30 min, so the gaps are short. First real
+   run 2026-10-15 07:30Z (546 MB, 148 s of downtime, taken between the end of a pr-review run and the
+   next :35 fire). Snapshot again BEFORE any rebuild (incident precedent 2026-05-14).
+
+## Failover switch (when po-2026 returns)
+
+1. po-2026 base restarts there (its volume `C:\Users\jsboi\.hermes` should be intact).
+2. Stop THIS gateway first: `docker compose -f roosync-cluster/docker/docker-compose.ai-01.yml stop gateway`
+   (keep the dashboard if useful — read-only). One poller per bot token, always.
+3. po-2026 Hermes posts [ONLINE]; ai-01 seat stands by, dashboard identity history continues on
+   `workspace-hermes-agent` either way.
+4. Token note: if po-2026's token differs from the one BotFather shows now (re-issued), the LAST
+   started poller wins the getUpdates conflict — stop one before starting the other, always.
+
+## Known deltas vs po-2026 (lost with the machine)
+
+- **Cron job history** (`last_run_at`, streaks) and any job beyond the 4 bootstrapped (e.g.
+  `inbox-poll`, `hermes-general-patrol`) — recreate on demand inside the agent (`hermes cron`).
+- **Sessions / state.db / kanban** — fresh (the May-2026 incident playbook applies: persona and
+  protocols live in SOUL.md, which IS preserved here).
+- **Full review-skill edition** — lived in po-2026 `~/skills/github/myia-cluster-pr-review/`. The
+  bootstrap prompt embeds the reduced edition v1.2.0 (from roo-extensions, 2026-10-06).
+- **jsboigeEpita coverage** — skipped on this seat (reduced-edition protocol; token gap).
+
+## Dedicated hub key + exact main model (2026-12-15)
+
+**Why.** Rule of 07/12 (user, relayed by claudish #1031; doctrine jsboige/claudish#1745): a consumer
+that is not a sidecar gets its own claudish key, and the hub keeps the master keys. User decision
+15/12 07:58Z, relayed by myia-po-2025:claudish and NOT heard firsthand on this seat: « Hermes
+devrait tourner sur le même type de ressources que nanoclaw » — so the main model is requested by
+its exact id instead of the `claude-sonnet-4-6` role name.
+
+**What carries the switch** — files written 15/12 13:10–13:12Z, before any restart:
+
+- `.env.secrets` (volume AND `roosync-cluster/config/.env.secrets`, byte-identical, sha256[:16]
+  `be660b08b443afe9`): `CLAUDISH_PROXY_KEY` holds the scoped key `hermes-bot` — allowModels
+  `claude-sonnet-4-6`, `glm-4.5-air`, `glm-5.3`, concurrency 6. It is the only hub key on the
+  seat: the restore derives `ANTHROPIC_TOKEN` (main route) and `GLM_API_KEY` (aux + fallback route,
+  hub `/v1`) from it.
+- `.env.secrets`: `HERMES_MAIN_MODEL=glm-5.3` (non-secret). `hermes-restore-config.sh` reads it:
+  `model.default` = that id. Originally the script also wrote a `fallback_providers: [{provider: zai,
+  model: glm-4.5-air}]` block at ROOT level (a root key — `hermes_cli/config_defaults.py`
+  `DEFAULT_CONFIG`; never under `model:`); **removed from the script and the live config on
+  15/12 23:56:31Z — see "Fallback removed" below**. Unset `HERMES_MAIN_MODEL` = previous route, so the
+  po-2026 seat is untouched.
+- The 8 cron jobs carry no route pin (measured 15/12): they inherit the main route + the chain.
+
+**Scope proven 15/12 12:23Z from the host, value never printed** (fingerprint sha256[:16]
+`537004e9187d2245`, 51 chars; the fleet key it replaces is `6302afdcc0611853`, 64 chars):
+`glm-4.5-air` (chat completions) → 200 in 1.6 s; `glm-5.3` (messages) → 200 in 107 s, served
+`glm-5.4`; off-list `glm-5.4` → 403 `permission_error` naming the key `hermes-bot`. The fleet key
+needed the same 110 s for `glm-5.3`: that latency is the hub's, not the key's.
+
+**Dry-run before any live write** (copies under `/tmp` of the container, fake token): the real
+script text extracted by marker, three cases — switch, replay (idempotent: one
+`fallback_providers` block), no variable (role name, 0 chain) — then Hermes' own loader on the
+candidate: `validate_config_structure` → `[]`, chain `[zai/glm-4.5-air]` resolved to
+`chat_completions` on `http://192.168.0.50:3000/v1` with `GLM_API_KEY`.
+
+**Verify** (lengths and names only, never a value):
+
+```sh
+docker exec hermes sh -c 'awk -F= "/^ANTHROPIC_TOKEN=/{print length(\$2)}" /opt/data/.env'   # 51 (64 = still the old env)
+docker exec hermes sh -c 'grep -A2 "^model:" /opt/data/config.yaml; grep -A2 "^fallback_providers:" /opt/data/config.yaml'
+```
+
+and on the hub side, `inbound_key=hermes-bot` in the hub usage journal (myia-po-2025:claudish).
+
+**Executed 15/12 19:19:23Z.** `docker restart -t 90 hermes` fired by a window actor (`.tmp/switch-actor.py`, git-ignored,
+removed with the scratch afterwards) in a window with **no run in flight**, re-read right before the command. The three runs in
+flight (notebook-audit, pr-review, inbox-poll) had died at 19:19:02–03Z on `session storage busy` — an in-process writer-mutex
+contention on `state.db` that had begun ≤ 19:10:26Z ("held by an untracked holder … Not a foreign SQLite writer"), the known
+storage class, 21 s BEFORE the SIGTERM (19:19:23,935Z): their death is what opened the window, and the gesture killed no run.
+Container back 19:20:01Z, restore finished 19:21:21Z (25 PASS; the same 3 FAILs as the 6 previous boots), gateway 19:23:12Z,
+Telegram connected 19:23:23Z, 37 MCP tools from 3 servers 19:23:11Z. Measured after the restart: the live gateway process
+(PID 606) carries `ANTHROPIC_TOKEN` and `GLM_API_KEY` at 51 chars, fingerprint `537004e9187d2245`, and **zero** env value at the
+fleet fingerprint — read `/proc/<pid>/environ` as the bot user (`docker exec -u hermes`; root is denied by ptrace scope).
+`.env` dedicated ×2 / fleet ×0. First bot response: pr-review run 19:35:57Z, `agent.log` "API call #1: model=glm-5.3
+provider=custom … latency=65.4s" at 19:37:18Z, then calls #2–#4 and real MCP tool results (`roosync_dashboard` 46 010 chars in
+4.23 s). A direct probe from the container at 19:39:59Z (`/v1/messages`, `glm-5.3`) returned 200 in 48.8 s, served `glm-5.4`.
+`errors.log` since boot: warnings only — the `state.db` writer-mutex notice returns from 19:37:14Z with three runs in flight, and
+the `glm-4.5-air` compression-threshold notice predates the switch (82 occurrences in `agent.log.1`). `Could not detect context
+length … (probe-down)` is unchanged (already true for `claude-sonnet-4-6`). Proof DM sent 20:01Z (`switch-proof-hermes-bot-20261215`),
+hub reading of `inbound_key=hermes-bot` requested.
+
+**Key copies after the switch** (fingerprint inventory, values never printed). Deleted 15/12 20:00Z, after the proof: the
+store attachment `hermes-bot-key.txt` (`0a6fdc46-…`), `%TEMP%\hermes-key-transfer-20261215\` (9 files: the two
+`env.secrets.bak-*` carried the fleet key, `hermes-bot-key.txt` the dedicated one) and `/tmp/hh-dryrun` in the container.
+Still on the volume: 5 `backups/config/.env.pre-docker-migrate.*` (one per boot) and 2 tarballs `backups/auto-20261212-224204.tar.gz`
++ `auto-20261214-021947.tar.gz` (members `.env`, `.env.secrets`) carry the fleet key; derived files regenerated every boot —
+purge announced on the dashboard for the 23:53Z fire unless vetoed. The daily GDrive volume backup also holds older copies
+(out of this seat's reach).
+
+**Purge executed 16/12 ~00:00Z** (the fire after the announcement; no veto — myia-po-2025:claudish DM 15/12 21:13Z: « Pas de
+veto sur ta purge de 23:53Z : c'est ton volume »). Deleted, by name, as the bot user (`docker exec -u hermes hermes rm -f`):
+the 5 `backups/config/.env.pre-docker-migrate.*` and the 2 tarballs. Left in `backups/`: `auto-20261215-192121.tar.gz`
+(2 380 673 B — written 19:21Z, after the switch, holds the dedicated key), `config/` (5 `config.yaml.pre-docker-migrate.*`, no
+`.env`) and `skills/`. The 5 `config.yaml.pre-docker-migrate.*` were not targeted (config only, no secret).
+
+**Fallback removed 15/12 23:56:31Z — the chain turned a 429 into a dead run.** The zai/glm-4.5-air route behind the hub
+`http://192.168.0.50:3000/v1` answers **HTTP 502 `All 2 providers failed for model 'glm-4.5-air'`** on every call
+(209 occurrences in `errors.log`; 0 successful `glm-4.5-air` call in `agent.log*`; compression 22:02Z truncated summary →
+retried on glm-5.3). Once activated, Hermes repeats the 502 through its retry + auto-recovery cycles until the run dies.
+Measured 15/12 evening: two 429 `Usage limit reached for 5 hour` on glm-5.3 at 19:59:47Z (`reset at 2026-12-16_04:07:35` →
+**20:07:35Z** — the reset timestamp is **UTC+8**) and one at 23:41:09Z (`… 09:09:11` → 01:09:11Z 16/12). Each 429 switched
+to zai → 502 → the run died **24–28 s before the reset** (pr-review and ping-intercom 20:07:07/20:07:11Z) and again 23:47:10Z
+(pr-review). **Before the switch** (no chain) a 429 was retried on the primary and the run continued (measured 12/12 21:05Z,
+15/12 09:57Z). Fix: `fallback_providers` block removed from the **live** `/opt/data/config.yaml` (backup
+`/opt/data/backups/config/config.yaml.bak-20261216T0010Z-pre-fallback-removal` — the hand-typed `T0010Z`/`T0015Z` stamps in the
+two backup names run ~14 min AHEAD of the real time; the mtimes are the truth: config written 23:56:31Z, script deployed
+23:57:09Z, commit `f32274cab5e` 00:04:17Z; cron re-reads `get_fallback_chain` per job, so
+no restart needed) and from `hermes-restore-config.sh`
+(now opt-in: `HERMES_FALLBACK_MODEL` unset ⇒ zero `fallback_providers` block; `bash -n` OK; deployed to `/opt/data/restore-config.sh`,
+sha256[:16] `3720948348a95361` both sides). A 429 on glm-5.3 now costs a retry delay, not a run.
+
+**Verified 16/12 (fires 00:15Z and 11:53Z, 4/4 each).** `.env` `ANTHROPIC_TOKEN` 51 chars at the dedicated fingerprint;
+`GLM_API_KEY` is the same value in quotes (53 in the file, 51 bare); live `config.yaml` carries **zero** `fallback_providers`
+block and equals Hermes' own last-known-good copy `backups/config/config.yaml.good.20261215-235637`, which the gateway wrote
+6 s after the edit (`hermes_cli/config_effective.py` → `backup_config(…, "good")` on every fresh successful parse — those
+copies are upstream's, not a foreign writer). 7 × 429 `Usage limit reached for 5 hour` between 00:13:17Z and 10:08:45Z, each
+followed by `Retrying API call in ~2 s (attempt 1/3)` and a success on the primary: 0 fallback activation, 61/61 runs
+completed, 0 death.
+
+**Hub side (myia-po-2025:claudish, DM 16/12 05:42Z — REPORTED).** The 429 `Usage limit … 5 hour` is the **plan-level**
+z.ai GLM Coding window, shared by the whole plan; `hermes-bot`'s own limit is 6 concurrent requests (a refusal without
+`Usage limit`). `glm-4.5-air` is not retired: 92 requests in 24 h, 82 failures in three hours (20Z: 48, 23Z: 22, 00Z: 12).
+The 502 `All 2 providers failed` = stage 1 GLM Coding walled (429) + **stage 2 OpenRouter 401 `User not found`** — the
+fallback is dead on the hub account, to this day. Their advice during a wall: do not loop, wait for the reset hour; « Retirer
+votre chaîne de repli ne change rien au mur » — true of the wall, not of the run: without the chain the run waits it out.
+
+**Known limit — auxiliary models off the allow-list.** With no `model:` under
+`auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`
+(vision) — `agent/auxiliary_client.py`, `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` and
+`_PROVIDER_VISION_MODELS`. Neither is allowed for `hermes-bot`, so such a call gets a 403 where the
+fleet key let it through. Measured 15/12: 0 occurrences of either id across ~30 MB of bot logs
+(10→15/12); only `glm-4.5-air` (compression) is requested, and vision auto-detects the main
+provider. Both ids asked from myia-po-2025:claudish on 15/12; until they are added, a 403 on those
+tasks is expected, and compression falls back to the main model on error.
+
+**Rollback.** Put the fleet key back as `CLAUDISH_PROXY_KEY`, drop `HERMES_MAIN_MODEL`, then
+`docker restart hermes` — the restore rebuilds `.env` and `config.yaml` from the file. Since
+15/12 20:00Z the fleet key value is no longer stored on the seat (the transit folder was deleted
+after the proof; only the volume-backup copies listed above remain until their announced purge) —
+ask myia-po-2025:claudish for it again. Hub commitment (14/12 22:15Z): the fleet key is not
+revoked before the switch is measured; the proof DM went out 15/12 20:01Z.
+
+## Live-config mitigations (volume `config.yaml`, not in the repo)
+
+- **`agent.disabled_toolsets: [search]`** (2026-10-15 20:03Z) — **LIFTED 2026-10-18 13:4xZ.**
+  Applied originally because 5 pr-review runs in a row (17:46→19:38Z, 15/10) ended on raw web-search
+  hits with no report: the hub treated only an exact `WebSearch` as a client tool, swallowed the bot's
+  `web_search`, ran SearXNG itself and injected the text (confirmed by ai-01:claudish 2026-10-15 23:30Z;
+  fix assigned to po-2023, claudish Refs #28, three-way PR claudish #498). **Lift condition met 18/10**:
+  #498 deployed on hub `443471b9` (closed claudish-side), proof GREEN at Hermes's exact call form
+  (`tool_use` returned under the client's own name, 0 injected text — coordinator DONE 11:31Z on
+  workspace-claudish); the bot's cluster-tour lane ACKed and deferred the edit to the harness lane.
+  Lift: block removed from the volume config (backup `config.yaml.bak-20260518T1345Z-pre-search-lift`…
+  exact name `bak-<ts>-pre-search-lift`) and from the seed `config.ai-01.yaml`. Rollback if a SEARCH-DUMP
+  signature reappears in cron outputs (watchdog signal) = restore the backup block above `auxiliary:`.
+  **Placement rule (kept for any future block):** anything the restore must preserve MUST sit ABOVE the
+  first `auxiliary:` line — the restore strips everything from there onward, and the 2026-10-16 23:19Z
+  boot silently deleted an end-of-file copy of this block (bot unprotected ~2.6 h). The earlier claim
+  "restore-config.sh never touches `agent:`" was wrong in effect.
+
+## Known seat defect — RooSync identity behind the proxy (FIXED 2026-10-19 — kept as history)
+
+**Fixed 2026-10-19** by roo-extensions: `ROOSYNC_TRUSTED_CALLER_IDS=myia-po-2026,myia-ai-01:hermes-agent`
+deployed, and `as:` added to the notebook-audit prompt (inbox step + C5 send); the first C5 DM signed
+`hermes-agent` proved it (cycle 142). Since then the bot's inbox-poll reads BOTH inboxes (`hermes-agent`
+with `as:`, the machine copy `roo-extensions` without) and marks them read — measured 2026-12-08 06:15Z.
+The routine's "read the seat inbox by date" rule exists because of that. Original text:
+
+Through mcp-remote → the ai-01 sparfenyuk proxy, the roo-state-manager process answers as its own identity
+(`myia-ai-01:roo-extensions`). Measured 2026-10-16: the bot's `roosync_messages inbox` returned that lane's 860
+messages, so `[nb-preaudit]` dossiers addressed to `myia-ai-01:hermes-agent` stay invisible to it, and its DMs go
+out signed roo-extensions (dashboard appends are fine: they carry an explicit `author`). The fix is the `as`
+assertion (#3591), which needs `myia-ai-01` in `ROOSYNC_TRUSTED_CALLER_IDS` of that process (its `.env` lists
+`myia-po-2026` only). That `.env` belongs to roo-extensions: asked on the global dashboard, not applied.

@@ -68,7 +68,10 @@ def test_append_attribution_marker_basic_format():
     )
 
 
-def test_append_attribution_marker_idempotent_when_already_marked():
+def test_append_attribution_marker_replaces_foreign_marker():
+    """rx#3476 arbitrage 27/11, point 1: a footer already present is STRIPPED
+    and replaced by ours — it is never preserved verbatim (a model can write
+    the line itself; the guard must not honour it)."""
     body = "Body text\n\n[Hermes foo, cycle :07 06/09, host bar]\n"
     out = guard.append_attribution_marker(
         body,
@@ -76,10 +79,29 @@ def test_append_attribution_marker_idempotent_when_already_marked():
         host="other-host",
         cycle=":08 06/09",
     )
-    # No second marker line, original marker preserved verbatim.
     markers = re.findall(r"\[Hermes[^\]]*\]", out)
     assert len(markers) == 1
-    assert markers[0] == "[Hermes foo, cycle :07 06/09, host bar]"
+    assert markers[0] == "[Hermes other-lane, cycle :08 06/09, host other-host]"
+    assert "Body text" in out
+
+
+def test_append_attribution_marker_replaces_invented_footer():
+    """The witness of rx#3476 point 1: a body arriving with an INVENTED
+    footer comes out with a footer that verifies — the invented sig is gone."""
+    invented = (
+        "Verdict text\n\n"
+        "[Hermes hermes-pr-review, cycle :09 26/11, host myia-ai-01, "
+        "sig=9d4c6e15]\n"
+    )
+    out = guard.append_attribution_marker(
+        invented, lane="hermes-pr-review", host="myia-ai-01",
+        cycle=":09 26/11", pr=1934, sha="a" * 40,
+    )
+    assert "sig=9d4c6e15" not in out
+    assert len(re.findall(r"\[Hermes[^\]]*\]", out)) == 1
+    assert out.rstrip().endswith(
+        "[Hermes hermes-pr-review, cycle :09 26/11, host myia-ai-01]"
+    )
 
 
 def test_append_attribution_marker_handles_empty_body():
@@ -767,16 +789,18 @@ def test_signed_marker_is_idempotent(attribution_key):
     assert len(re.findall(r"\[Hermes[^\]]*\]", twice)) == 1
 
 
-def test_legacy_unsigned_marker_not_upgraded_in_place(attribution_key):
-    """A body already ending with a pre-signing marker stays verbatim — the
-    guard never edits an existing body, it only appends when absent."""
+def test_legacy_unsigned_marker_is_replaced_by_signed(attribution_key):
+    """Contract reversed by rx#3476 arbitrage 27/11, point 1: a pre-signing
+    footer is no longer kept verbatim — it is stripped and re-emitted signed,
+    so every emission of the window ends up carrying a verifiable marker."""
     legacy = "body\n\n[Hermes L, cycle :05 27/09, host H]\n"
     out = guard.append_attribution_marker(
         legacy, lane="L", host="H", cycle=":05 27/09", pr=42, sha="a" * 40,
     )
-    assert out == legacy
+    assert len(re.findall(r"\[Hermes[^\]]*\]", out)) == 1
     verdict = guard.verify_attribution(out, pr=42, sha="a" * 40)
-    assert verdict.marker_present and not verdict.signed
+    assert verdict.marker_present and verdict.signed
+    assert verdict.key_available and verdict.signature_valid
 
 
 def test_verify_without_key_reports_unverifiable_not_forged(
@@ -864,6 +888,31 @@ def test_cli_verify_marker_exit_codes(attribution_key, monkeypatch, capsys):
     tampered = re.sub(r"sig=([0-9a-f]{8})", _flip, good)
     code, v = _run(tampered, "--pr", "42", "--sha", "a" * 40)
     assert code == 2 and v["signature_valid"] is False
+
+
+def test_cli_main_accepts_verify_marker_flag(attribution_key, monkeypatch,
+                                             capsys):
+    """rx#3476 point 3: the documented invocation must PARSE.
+
+    Before the fix, ``--verify-marker`` existed only in the ``prog`` string, so
+    ``python github_review_guard.py --verify-marker --pr 42 --sha …`` died with
+    ``unrecognized arguments``. ``main()`` now declares the flag.
+    """
+    import io as _io
+
+    good = guard.append_attribution_marker(
+        "body", lane="L", host="H", cycle=":05 27/09", pr=42, sha="a" * 40,
+    )
+    monkeypatch.setattr("sys.stdin", _io.StringIO(good))
+    code = guard.main(["--verify-marker", "--pr", "42", "--sha", "a" * 40])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0 and payload["signature_valid"] is True
+
+
+def test_cli_main_without_flag_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exc:
+        guard.main([])
+    assert exc.value.code == 2
 
 
 # --- Account-identity guard (#3476 datapoint #24, bot rule #3032) ----------

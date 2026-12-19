@@ -1,131 +1,167 @@
 # Patches to Re-apply After Upstream Sync
 
-**Created:** 2026-06-02 (pre-sync reference)
-**Purpose:** Exact diffs of our 4 fork patches against upstream, for re-application after merge.
+**Created:** 2026-06-02 (pre-sync reference) · **Rewritten:** 2026-12-03 (post-sync, measured)
+**Purpose:** the exact residual delta of our fork against upstream, for re-application after each merge.
+
+**Authority:** the numbers below are the measured output of
+`git diff a789234d31 HEAD -- Dockerfile docker/main-wrapper.sh .gitattributes`
+(upstream head `a789234d31`, upstream `v0.23.6` / `canary.20261203T070141Z-v0.23.6`),
+measured on 2026-12-03 after the `sync/2026-12-03` merge. **29 insertions, 2 deletions
+across 3 shared files.** Everything else of ours is a file upstream does not ship
+(§ 4), so it survives a merge untouched.
+
+**Corrections vs the 2026-06-02 version of this file (measured 2026-12-03):**
+
+| Stale claim | Measured truth |
+| --- | --- |
+| `012-roosync-backup` | the file is **`014-roosync-backup`** (the set is `013-roosync-restore`, `014-roosync-backup`, `015-supervise-perms`, `02-reconcile-profiles`) |
+| main-wrapper.sh "full patched file content" + shebang `#!/command/with-contenv sh` | upstream now ships **its own** rehydration: shebang `#!/bin/sh` plus a self re-exec `exec /command/with-contenv sh "$0" "$@"` (line 27) and `export HOME=/opt/data` (line 65). **Our shebang and HOME patches are obsolete** — nothing to re-apply for them. |
+| "our 4 fork patches" | 3 shared files + our own files (§ 4) |
 
 ---
 
-## 1. Dockerfile — 2 insertions (after s6-rc.d COPY and after cont-init.d COPY)
+## 1. Dockerfile — 8 insertions (measured)
 
-### Patch A: CRLF strip for s6-overlay files
+```diff
+ COPY docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/
++# Strip CRLF from s6-overlay files (Windows git checkout may introduce \r)
++RUN find /etc/s6-overlay/s6-rc.d -type f -exec sed -i 's/\r$//' {} +
 
-**Insert after line `COPY docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/`:**
-
-```dockerfile
-# Strip CRLF from s6-overlay files (Windows git checkout may introduce \r)
-RUN find /etc/s6-overlay/s6-rc.d -type f -exec sed -i 's/\r$//' {} +
+ COPY --chmod=0755 docker/cont-init.d/015-supervise-perms /etc/cont-init.d/015-supervise-perms
+ COPY --chmod=0755 docker/cont-init.d/02-reconcile-profiles /etc/cont-init.d/02-reconcile-profiles
++# RooSync: auto-backup critical files before restore
++COPY --chmod=0755 docker/cont-init.d/014-roosync-backup /etc/cont-init.d/014-roosync-backup
++# RooSync: restore custom deployment config from persistent volume
++COPY --chmod=0755 docker/cont-init.d/013-roosync-restore /etc/cont-init.d/013-roosync-restore
++# Strip CRLF from cont-init.d scripts (Windows git checkout may introduce \r)
++RUN find /etc/cont-init.d -type f -exec sed -i 's/\r$//' {} +
 ```
 
-### Patch B: RooSync cont-init.d scripts + CRLF strip
+**Why each line exists (all measured on the ai-01 seat):**
 
-**Insert after line `COPY --chmod=0755 docker/cont-init.d/02-reconcile-profiles /etc/cont-init.d/02-reconcile-profiles`:**
+- the two CRLF strips: `s6-rc-compile` fails with "invalid type" on CRLF, and `/init`
+  execs the cont-init.d scripts directly;
+- the two COPY lines install our own scripts (the shim and the auto-backup).
 
-```dockerfile
-# RooSync: auto-backup critical files before restore
-COPY --chmod=0755 docker/cont-init.d/012-roosync-backup /etc/cont-init.d/012-roosync-backup
-# RooSync: restore custom deployment config from persistent volume
-COPY --chmod=0755 docker/cont-init.d/013-roosync-restore /etc/cont-init.d/013-roosync-restore
-# Strip CRLF from cont-init.d scripts (Windows git checkout may introduce \r)
-RUN find /etc/cont-init.d -type f -exec sed -i 's/\r$//' {} +
-```
+**Verification in the built image (2026-12-03):** `/etc/cont-init.d/` contains `013` and
+`014`; **zero CRLF** in any shipped script of the image.
 
 ---
 
-## 2. docker/main-wrapper.sh — shebang + HOME override + .env loading
+## 2. docker/main-wrapper.sh — 19 insertions (measured)
 
-**Full patched file content:**
+Our residual delta is now only the `.env` load, the venv activation, and a cwd guard:
 
-```bash
-#!/command/with-contenv sh
-# shellcheck shell=sh
-# /opt/hermes/docker/main-wrapper.sh — wraps the container's CMD with
-# the same argument-routing logic the pre-s6 entrypoint.sh used. Runs
-# as /init's "main program" (Docker CMD) so it inherits stdin/stdout/
-# stderr from the container.
-#
-# Routing:
-#   no args                       → exec `hermes` (the default)
-#   first arg is an executable    → exec it directly (sleep, bash, sh, …)
-#   first arg is anything else    → exec `hermes <args>` (subcommand passthrough)
-#
-# We drop to the hermes user via `s6-setuidgid` so the supervised
-# workload runs unprivileged (UID 10000 by default).
-set -e
-
-# Override HOME so s6-setuidgid hermes can write state/lock files.
-# with-contenv injects HOME=/root from the Docker environment, but the
-# hermes user (UID 10000) cannot write to /root/.  Point HOME at the
-# persistent data volume instead.
-export HOME="/opt/data"
-
-cd /opt/data
-
-# Load persistent .env (tokens, API keys) so they're available to the gateway
-# and its child processes (cron terminal tool, gh CLI calls).
-if [ -f /opt/data/.env ]; then
-    set -a
-    # shellcheck disable=SC1091
-    . /opt/data/.env
-    set +a
-fi
-
-# shellcheck disable=SC1091
-. /opt/hermes/.venv/bin/activate
-
-if [ $# -eq 0 ]; then
-    exec s6-setuidgid hermes hermes
-fi
-
-if command -v "$1" >/dev/null 2>&1; then
-    # Bare executable — pass through directly.
-    exec s6-setuidgid hermes "$@"
-fi
-
-# Hermes subcommand pass-through.
-exec s6-setuidgid hermes hermes "$@"
+```diff
+ cd /opt/data
++
++# Load persistent .env (tokens, API keys) so they're available to the gateway
++# and its child processes (cron terminal tool, gh CLI calls).
++if [ -f /opt/data/.env ]; then
++    set -a
++    # shellcheck disable=SC1091
++    . /opt/data/.env
++    set +a
++fi
++
++# shellcheck disable=SC1091
++. /opt/hermes/.venv/bin/activate
++
+ # Restore the original working directory before handing off to
+ # the user's command so `hermes chat` starts in the Docker -w
+-# directory, not /opt/data.
+-cd "$_hermes_orig_cwd"
++# directory, not /opt/data.  Skip if the target is /root or
++# inaccessible to the hermes user (s6 starts with PWD=/root).
++if [ "$_hermes_orig_cwd" != "/root" ] && [ -d "$_hermes_orig_cwd" ]; then
++    cd "$_hermes_orig_cwd"
++fi
 ```
 
-**Key differences from upstream:**
-1. Shebang: `#!/command/with-contenv sh` (upstream uses `#!/bin/sh`)
-2. `# shellcheck shell=sh` added
-3. `export HOME="/opt/data"` added before `cd /opt/data`
-4. `.env` loading block added (`set -a`, source, `set +a`)
+**Why:**
+
+- `.env` load — the tokens live in the volume (`/opt/data/.env`), not in the image;
+  the gateway and its cron children need them;
+- venv activation — the image's `hermes` entry point needs the venv on PATH;
+- cwd guard — upstream restores `$HERMES_ORIG_CWD` verbatim, but s6 starts with
+  `PWD=/root`, which the hermes user (UID 10000) cannot enter ⇒ the wrapper would
+  die on a permission error.
+
+**No shebang / HOME patch to re-apply** — upstream owns them now (§ table above).
 
 ---
 
-## 3. .gitattributes — LF enforcement for shell scripts
+## 3. .gitattributes — 4 insertions (measured)
 
-**Append to file:**
+```diff
+ docker/entrypoint.sh text eol=lf
++# Copied into the volume as the default .env on first boot, then SOURCED by
++# docker/main-wrapper.sh under `set -e`: a CRLF blank line is the command "\r"
++# -> "not found" -> gateway crash loop (Windows checkout, ai-01 seat 2026-10-14).
++.env.example text eol=lf
+```
 
-```
-# Shell scripts must use LF — CRLF breaks shebang in Docker/Linux
-*.sh text eol=lf
-docker/entrypoint.sh text eol=lf
-```
+**Why:** a CRLF blank line in a `set -a`-sourced `.env` is the command `\r`
+⇒ "not found" ⇒ gateway crash loop. Measured on the ai-01 seat 2026-10-14.
 
 ---
 
-## 4. docker/cont-init.d/012-roosync-backup + 013-roosync-restore
+## 4. Files upstream does not ship — they survive a merge untouched
 
-These are **our files only** — they don't exist upstream, so they survive the merge automatically.
+- `docker/cont-init.d/013-roosync-restore` — shim that invokes `/opt/data/restore-config.sh`
+- `docker/cont-init.d/014-roosync-backup` — auto-backup of critical files on boot (before restore)
+- `roosync-cluster/scripts/hermes-restore-config.sh` — boot-time restore of the seat's
+  deployment config (providers, tokens, MCP servers, cron format, gh auth, kanban patch)
+- `roosync-cluster/scripts/hermes-backup-essentials.ps1` — host-side preservation backup
 
-- `docker/cont-init.d/012-roosync-backup` — Auto-backup critical files on boot (before restore)
-- `docker/cont-init.d/013-roosync-restore` — Shim that invokes `/opt/data/restore-config.sh`
+**Re-apply = nothing.** But they must be *checked*: `hermes-restore-config.sh` patches
+paths in upstream code, and upstream moves paths.
 
 ---
 
-## 5. roosync-cluster/scripts/hermes-restore-config.sh — XDG_STATE_HOME + HOME in s6 env
+## 5. Known gaps in `hermes-restore-config.sh` (measured 2026-12-03, NOT regressions)
 
-**Our file only** — doesn't exist upstream. Survives merge automatically.
+| Site | Fact (measured 2026-12-03) | Effect |
+| --- | --- | --- |
+| lines 65-69 | `yq` is **absent from the image** ⇒ the `sed` fallback (line 68) applies; that fallback only *replaces* an existing `api_max_retries:` line, it never inserts one. The key is **ABSENT from every config backup** (10 snapshots, 12-02 09:33Z → 12-03 17:04Z) | the intended `agent.api_max_retries = 7` has **never landed**; the code default applies (`agent/agent_init.py:1252` → `int(_agent_section.get("api_max_retries", 3))` ⇒ **3**). **Pre-existing** — absent from the pre-sync backups too, not a sync regression |
+| lines 73-92 | the patched call site moved upstream to `agent/turn_recovery.py:1513`; the script greps `/opt/hermes/agent/conversation_loop.py` for the literal `jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)` — that literal is in `turn_recovery.py` and **absent from `conversation_loop.py` in BOTH images** (measured in the stopped old container `hermes-pre-sync-20261203`, image `hermes-agent:sync-20261118`) | the 429 backoff tuning (base 5 s, cap 120 s) is **inert**. **Pre-existing** — identical in the 11-18 image, not a sync regression |
+| line 254 | comment references `tools/mcp_tool_server_run.py`; upstream moved it to `tools/mcp/server_run.py` (measured: old path absent, new path present) | stale reference only; fix the comment |
 
-Key additions (search for `XDG_STATE_HOME`):
+**These are gaps in our own script, not in the merge.** They belong to a separate
+chantier (retune the call site + make the retry key land); they are listed here so
+the next sync does not re-discover them as new.
 
-1. In `.env` section (~line 237): `XDG_STATE_HOME=/opt/data/.local/state`
-2. In s6 env injection section (~line 356-361):
+---
 
-   ```bash
-   printf '/opt/data/.local/state' > "$S6_ENV/XDG_STATE_HOME"
-   printf '/opt/data' > "$S6_ENV/HOME"
-   ```
+## 6. Upstream behaviours that changed under us (v0.23.6, 2026-12-03)
 
-**Why:** `gateway/status.py` line 68 uses `Path.home()` when `XDG_STATE_HOME` is unset. s6-overlay injects `HOME=/root` → lock files under `/root/.local/state/` → Permission denied for hermes user. Setting both in s6 container environment ensures `with-contenv` scripts get the right paths.
+- **Gateway log moved**: `~/.hermes/logs/gateway.log` → **`~/.hermes/logs/gateways/default/current`**
+  (s6-log directory). The old file is frozen at its last write. Any watcher that greps
+  the old path will read a **stale** file and may report a false "gateway up" — a
+  false positive measured on 2026-12-03.
+- **Config schema migration 0 → 56** (the 2026-11-18 image migrated 0 → 54). The restore
+  script rewrites `config.yaml` at each boot, so this migration runs on **every** boot
+  and keeps a `config.yaml.pre-docker-migrate.<ts>` backup — a rotation, not a one-way
+  mutation (rollback to the old image re-runs 0 → 54).
+- **Default plugins install in the background** at boot (`qqbot`, `weixin`), ~6 s, logged
+  in `logs/default-plugins.log`; the gateway serves each platform as it lands.
+- **`tools/environments/*` → `terminal_backends/`** — the old paths survive as generated
+  shims (`# Generated by scripts/move/generate_shims.py; do not edit.`). Do not edit them.
+- **The in-tree MCP catalog was deleted upstream** (`refactor!: delete the in-tree MCP
+  catalog (#148223)`) — the seat's MCP servers are written into `config.yaml` by
+  `hermes-restore-config.sh` (`mcp_servers:` at lines 266 and 333), not read from the
+  deleted catalog.
+
+---
+
+## 7. Not a v0.23.6 change — where the gateway log really is (measured 2026-12-03)
+
+The gateway's platform / MCP / cron lines are in **`docker logs hermes`** (WARNING-level
+loggers on stderr). The s6 log file `~/.hermes/logs/gateways/default/current` carries only
+the banner and the compression warnings; that directory **already existed under the
+2026-11-18 image** (files there since at least 27/11). `~/.hermes/logs/gateway.log` is no
+longer written at all.
+
+A watcher that greps `gateway.log` reads a **frozen** file and can report a false "gateway
+up" (measured on 2026-12-03). The instrument for "is the gateway connected" is
+`docker logs hermes`.

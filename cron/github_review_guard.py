@@ -177,11 +177,11 @@ def append_attribution_marker(body: str, *, lane: Optional[str] = None,
                               sha: Optional[str] = None) -> str:
     """Return ``body`` with a single attribution marker appended.
 
-    Idempotent: if the body already **ends** with a full
-    ``[Hermes <lane>, cycle :XX DD/MM, host <host>]`` line (matching
-    :data:`_ATTRIBUTION_LINE_RE`), the marker is not duplicated. Partial or
-    mid-body markers do not count. An unsigned trailing marker is left
-    as-is (never upgraded in place).
+    Idempotent: re-running on a body this function already stamped yields the
+    same single marker. A footer already present at the end (matching
+    :data:`_ATTRIBUTION_LINE_RE`, signed or not, ours or forged) is **removed
+    before** the fresh one is appended — rx#3476 arbitrage 27/11, point 1.
+    Partial or mid-body markers do not count and are left untouched.
 
     When an attribution key is loadable (see :func:`_load_attribution_key`),
     the marker carries a trailing ``sig=<8 hex>``: HMAC-SHA256 over
@@ -195,8 +195,16 @@ def append_attribution_marker(body: str, *, lane: Optional[str] = None,
     if not body:
         body = ""
     body = body.rstrip()
-    if _ATTRIBUTION_LINE_RE.search(body):
-        return body + "\n"
+    # rx#3476 arbitrage 27/11, point 1: STRIP any footer already present, then
+    # append ours. Leaving a pre-existing marker intact was the hole through
+    # which an emission "signed in appearance" escaped — a model can write the
+    # line into its own body and the guard would honour it verbatim. Witness:
+    # a body arriving with an invented footer must come out with a footer that
+    # verifies. A quoting/partial footer is not matched by the anchored regex
+    # and therefore never stripped from mid-body.
+    existing = _ATTRIBUTION_LINE_RE.search(body)
+    if existing:
+        body = body[:existing.start()].rstrip()
     eff_lane = lane or _lane()
     eff_cycle = cycle or _cycle_label()
     eff_host = host or _hostname()
@@ -839,5 +847,32 @@ def _cli_verify_marker(argv: Optional[list] = None) -> int:
     return 2
 
 
-if __name__ == "__main__":  # pragma: no cover - CLI exercised via _cli_verify_marker
-    raise SystemExit(_cli_verify_marker())
+def main(argv: Optional[list] = None) -> int:
+    """Module entry point (``python github_review_guard.py --verify-marker``).
+
+    ``--verify-marker`` is declared **here**, not only in the ``prog`` string:
+    until rx#3476 point 3 the documented invocation died with
+    ``unrecognized arguments: --verify-marker`` (the flag existed in the usage
+    text and nowhere in ``argparse``). Anything but ``--verify-marker`` is a
+    usage error — there is no other mode.
+    """
+    import argparse
+    import sys
+
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(
+        prog="github_review_guard.py",
+        description="Hermes review guard: attribution-marker tools.",
+    )
+    parser.add_argument(
+        "--verify-marker", action="store_true",
+        help="read a review body on stdin and print its marker verdict (JSON)",
+    )
+    args, rest = parser.parse_known_args(argv)
+    if not args.verify_marker:
+        parser.error("nothing to do: --verify-marker is required")
+    return _cli_verify_marker(rest)
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI exercised via main()
+    raise SystemExit(main())
