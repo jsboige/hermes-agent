@@ -67,7 +67,12 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    prédicat = absence de la ligne de bilan `N/N reviews posted/postées/publiées`, dry-run 1 détection
    / 0 faux positif sur 26 h) ; au fire, un rapport pr-review long sans aucune ligne de bilan reconnue = mort
    (le modèle reformule : le prédicat accepte depuis le 18/12 `avis|revues?|r[ée]visions?` + `livr[ée]s` — faux positif
-   mesuré au run 09:56:04Z, rapport complet « 2/3 avis livrés », 2 avis neufs vérifiés REST).
+   mesuré au run 09:56:04Z, rapport complet « 2/3 avis livrés », 2 avis neufs vérifiés REST). Depuis le
+   19/12 le prédicat porte la preuve en note : une réponse qui **cite des ids d'avis absents du prompt** n'est
+   pas tronquée — c'est un bilan reformulé ou traduit (mesuré 19/12 19:40:13Z : rapport entier en chinois,
+   3 avis réellement postés) ; la note donne les ids à vérifier REST, et le verdict ne dit JAMAIS que le travail
+   est perdu (mesuré 16:10:53Z : fragment de 147 car. entre l'ancienne borne 300 et la nouvelle **100** = mort
+   réelle, 0 review — d'où l'abaissement du plancher à 100, prouvé sur le corpus des 50 rapports pr-review).
    **Dater un run = le NOM du fichier (UTC), JAMAIS `LastWriteTime` (heure LOCALE, UTC+1) — mesuré 29/10.** Le
    nom `2026-10-29_00-06-07.md` = fin de run à 00:06:07Z ; `LastWriteTime` lisait 01:06. Sélectionner la fenêtre
    en comparant les NOMS au fire précédent, pas `-newermt`/`LastWriteTime` : en triant sur le mtime on attribue
@@ -78,7 +83,9 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    puis flaggé par le watchdog à 09:11Z. Classer sur la **queue** de chaque rapport (`## Error` / exception,
    ligne `Response Characters`, marqueur d'abort 181 car., fin en résultats web bruts), jamais sur le poids.
    Corollaire : le watchdog saute un rapport modifié dans les 2 dernières minutes ; un rapport vu au fire N peut
-   n'être verdicté qu'au tick N+1 — ne pas conclure « sain » sur un rapport tout frais sans avoir lu sa queue. Le watchdog cron-output les signale (`SEARCH-DUMP`, `RUN-ERROR`)
+   n'être verdicté qu'au tick N+1 — ne pas conclure « sain » sur un rapport tout frais sans avoir lu sa queue. Le watchdog cron-output les signale (`SEARCH-DUMP`, `RUN-ERROR`,
+   `RUN-FAILED` depuis le 19/12 — en-tête `# Cron Job: … (FAILED)` SANS section `## Error` : mort de run à queue
+   nue, mesurée 18/12 20:38:19Z ping `WriterMutexTimeout`, 146 car., invisible des autres signaux)
    depuis le 15/10 ; avant, il en était aveugle (5 échecs sur 14 runs en 3 h, log « OK »). Cause d'une rafale :
    croiser d'abord avec le hub (cascade, `[Failover]`) — c'est l'amont qui forme ces réponses. Un `RUN-ERROR`
    « HTTP 400 … Cannot reach GLM Coding at `https://api.z.ai` » vient du HUB (le bot appelle bien `192.168.0.50:3000`) :

@@ -19,8 +19,10 @@
     `<hermes home>/cron/output/<job-id>/<timestamp>.md`, which carry both the
     run's `Response Characters` count and its full response body.
 
-    Six signals (precision + recall):
+    Eight signals (precision + recall):
       THREAD-FAIL  — the body contains the malformed-tool-call marker string.
+      STREAM-CUT  — the framework's apology for an upstream stream that ended
+                     mid-tool-call became the run's final response (2026-10-31).
       SHORT-OUTPUT — `Response Characters` below MinChars. The shortest real
                      report measured is 152 chars; a run that produced nothing
                      meaningful is a few dozen. An idle cycle is exempt by the
@@ -36,6 +38,17 @@
                      traceback (hub IndexError, repetition loop, content filter).
                      It has no `Response Characters` line, so neither signal
                      above could ever see it.
+      RUN-FAILED   — the scheduler wrote its `(FAILED)` header WITHOUT the
+                     `## Error` traceback section, or its `Error: <exc>` line
+                     form: the run failed before the agent produced a final
+                     response (state.db lock and authority errors — measured
+                     2026-12-13 20:20:36Z, 280 bytes, and 2026-12-18 20:38:19Z,
+                     146 bytes, `WriterMutexTimeout: database is locked`). Both
+                     recorded `failed` in executions.db, both read "OK" here:
+                     no marker, no `Response Characters` line, no `## Error`.
+                     Programmatic header (cron/scheduler.py:2551 through
+                     cron/scheduler_authority.py:100/153/231; cron/
+                     scheduler.py:2140 for the `Error:` line), not model text.
       EMPTY-RESPONSE — the model returned an empty completion (finish_reason:
                      stop) and the framework's apology text became the run's
                      FINAL RESPONSE. Measured 2026-11-03 09:54->10:32Z: 5 runs
@@ -60,6 +73,16 @@
                      two say "reviews postées"/"publiées"). A generic
                      "no terminal marker" predicate was tried first and produced
                      4 false positives / 5 hits on real healthy reports.
+                     The lower bound is MinChars since 2026-12-18: a 147-char
+                     fragment ("... Bilan final.", ZERO review posted, run
+                     15:35->16:10Z) sat between MinChars and the former 300-char
+                     gate and read "OK" at 16:11Z and 16:41Z. On the 50 retained
+                     pr-review reports (2026-12-16 20:23Z -> 2026-12-18 23:52Z)
+                     every completed run carries the contract line except that
+                     fragment and one DELIVERED run whose report was written in
+                     Chinese (3 reviews verified at REST) — so a missing line is
+                     not a proof of loss: when the response cites review id(s),
+                     the log and the alert say so (NOTE), for a REST check.
 
     IMPORTANT — THREAD-FAIL does NOT mean the run's work was lost. The abort can
     land anywhere in the run, and the two measured cases differ:
@@ -146,6 +169,12 @@ $StreamCutMarker = 'Stream ended without a finish_reason'
 $EmptyResponseMarker = 'model returned an empty response'
 # Scheduler error section: the heading, then a Python traceback.
 $RunErrorPattern = '(?ms)^## Error\s*$.*?Traceback \(most recent call last\)'
+# Scheduler-written failure WITHOUT a traceback section (see RUN-FAILED above). Two
+# programmatic forms, both at the very top of the report: the header carrying
+# "(FAILED)" (cron/scheduler_authority.py: "# Cron Job: <id> (FAILED)\n\n<error>\n"),
+# and the bare "Error: <exc>" line under a plain header (cron/scheduler.py:2140).
+$RunFailedHeaderPattern = '(?m)\A# Cron Job: [^\r\n]+\(FAILED\)[ \t]*\r?$'
+$RunErrorLinePattern = '(?m)\A# Cron Job: [^\r\n]+\r?\n[ \t]*\r?\n?Error: \S'
 # One raw search hit: "N. **title**" then an indented URL. GitHub URLs are excluded
 # so a real report listing PR links on their own line cannot match.
 $SearchHitPattern = '(?m)^\d+\. \*\*.+\*\*[ \t]*\r?\n[ \t]+https?://(?!github\.com)\S+'
@@ -179,7 +208,21 @@ $SearchDumpMinHits = 3
 # (2 new reviews verified at REST) was flagged TRUNCATED-REASONING for want of the words
 # "revisions"/"livres" - same class as the [Hermes marker drift. Accept the wording variants.
 $PrReviewContractPattern = '(?i)\d+\s*/\s*\d+\s+(?:reviews?|revues?|avis|r[ée]visions?)\s+(?:posted|post[ée]e?s?|publi[ée]e?s?|[ée]mise?s?|envoy[ée]e?s?|livr[ée]e?s?)'
-$TruncatedMinChars = 300
+# Lower bound of the TRUNCATED-REASONING predicate. Was 300 (the founding case
+# measured 1144 chars). Measured 2026-12-18 16:10:53Z, pr-review: a 147-char
+# mid-work fragment ("Reference ecrite (...). Bilan final.") — ZERO review posted
+# — fell between MinChars and the gate and read "OK" at 16:11Z and 16:41Z. The
+# prompt makes the contract line mandatory even at X=0, and the retained corpus
+# (50 pr-review reports, 2026-12-16 20:23Z -> 2026-12-18 23:52Z) holds no
+# completed run between MinChars and 300 chars other than aborts (caught first,
+# by marker) and that fragment. Above MinChars anything the scheduler treats as
+# silence is still exempt (Test-SchedulerSilence, checked before this gate).
+$TruncatedMinChars = 100
+# A review id as GitHub prints it: 10 digits, currently 64xxxxxxx (measured 2026-12-18:
+# 6419696204). Cited in a pr-review response WITHOUT the contract line, it is evidence
+# that the bilan was re-worded or translated rather than lost - said, not asserted.
+# (First draft counted 9 digits and matched nothing: the harness caught it.)
+$ReviewIdPattern = '\b6[0-9]{9}\b'
 
 # --- helpers ---
 
@@ -523,6 +566,7 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
         if ($null -eq $body) { continue }
 
         $reason = $null
+        $note = $null
         # Only the response is searched for hits: the report also embeds the job's prompt.
         $respAt = $body.IndexOf('## Response')
         $response = if ($respAt -ge 0) { $body.Substring($respAt) } else { '' }
@@ -541,6 +585,12 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
         }
         elseif ($body -match $RunErrorPattern) {
             $reason = "RUN-ERROR"
+        }
+        elseif ($body -match $RunFailedHeaderPattern -or $body -match $RunErrorLinePattern) {
+            # Scheduler-written, certain: a failure that never reached the agent's
+            # final response (state.db lock, authority). Checked after RUN-ERROR, so
+            # a failure that DOES carry the traceback keeps its family.
+            $reason = "RUN-FAILED"
         }
         elseif ([regex]::Matches($response, $SearchHitPattern).Count -ge $SearchDumpMinHits) {
             $reason = "SEARCH-DUMP"
@@ -572,7 +622,19 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
                     Write-Log ("NEAR-SILENT — {0} ({1}): the response is a marker shape the scheduler does NOT recognize{2}" -f $label, $r.Name, $nearNote) $nearLevel
                 }
                 if ($chars -lt $MinChars -and -not $silent) { $reason = "SHORT-OUTPUT" }
-                elseif ($chars -ge $TruncatedMinChars -and -not $silent -and $label -match 'pr-review' -and $response -notmatch $PrReviewContractPattern) { $reason = "TRUNCATED-REASONING" }
+                elseif ($chars -ge $TruncatedMinChars -and -not $silent -and $label -match 'pr-review' -and $response -notmatch $PrReviewContractPattern) {
+                    $reason = "TRUNCATED-REASONING"
+                    # Measured 2026-12-18 19:40:13Z: a DELIVERED run (3 reviews) whose
+                    # report was written in Chinese - no "N/N reviews posted" line in any
+                    # language this organ knows. Review id(s) in the response and absent
+                    # from the prompt part are said here, so the reader checks REST
+                    # before reading the run as lost. They are evidence, not a proof:
+                    # a pre-existing id can be cited too.
+                    $promptPart = if ($respAt -gt 0) { $body.Substring(0, $respAt) } else { '' }
+                    $promptIds = @([regex]::Matches($promptPart, $ReviewIdPattern) | ForEach-Object { $_.Value })
+                    $cited = @([regex]::Matches($response, $ReviewIdPattern) | ForEach-Object { $_.Value } | Where-Object { $promptIds -notcontains $_ } | Select-Object -Unique)
+                    if ($cited.Count -gt 0) { $note = "cites review id(s) $($cited -join ', ') - bilan possibly re-worded or translated, verify at REST" }
+                }
             }
         }
 
@@ -583,8 +645,10 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
                 File   = $r.Name
                 When   = $r.LastWriteTimeUtc
                 Reason = $reason
+                Note   = $note
             }
-            Write-Log "FAILURE $reason — $label ($($r.Name), $($r.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant)))" "ERROR"
+            $noteText = if ($note) { " - NOTE: $note" } else { '' }
+            Write-Log "FAILURE $reason — $label ($($r.Name), $($r.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant)))$noteText" "ERROR"
         }
     }
 }
@@ -606,7 +670,8 @@ else {
     # Built unconditionally: the dry run must be able to show exactly what
     # would have been sent.
     $lines = $failures | Sort-Object When | ForEach-Object {
-        "  - $($_.Job) @ $($_.When.ToString('MM-dd HH:mm', $Invariant))Z [$($_.Reason)]"
+        $noteText = if ($_.Note) { " ($($_.Note))" } else { '' }
+        "  - $($_.Job) @ $($_.When.ToString('MM-dd HH:mm', $Invariant))Z [$($_.Reason)]$noteText"
     }
     $reasons = @($failures | ForEach-Object { $_.Reason } | Sort-Object -Unique)
     $legend = @{
@@ -615,8 +680,9 @@ else {
         'SHORT-OUTPUT' = "SHORT-OUTPUT (recorded ok): the run produced almost nothing."
         'SEARCH-DUMP'  = "SEARCH-DUMP (recorded ok): the run ended on raw web-search results instead of its report."
         'RUN-ERROR'    = "RUN-ERROR: the scheduler logged a traceback (see the report's Error section)."
+        'RUN-FAILED'   = "RUN-FAILED: the scheduler recorded the run as failed before any final response (state.db lock / authority error, see the report's single error line)."
         'EMPTY-RESPONSE' = "EMPTY-RESPONSE (recorded ok): the model returned an empty completion and the framework's apology became the report (upstream/provider wave; check the lane's next slot for recovery)."
-        'TRUNCATED-REASONING' = "TRUNCATED-REASONING (recorded ok): the run's final response is a mid-work reasoning tail with no bilan, no terminal marker and no error — the work it was doing was lost (read the response to see how far it got)."
+        'TRUNCATED-REASONING' = "TRUNCATED-REASONING (recorded ok): the run's final response carries no bilan line this organ recognizes and no error. Read the response: a mid-work fragment means the work was lost; review id(s) cited in the line above mean the bilan was probably re-worded or translated (verify at REST)."
     }
     $msg = @(
         "[CRON-OUTPUT-WATCHDOG] $($failures.Count) cron run(s) FAILED",
