@@ -123,6 +123,10 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    **Hub en cascade** : le 26/10 au matin le rôle Sonnet de ce siège est servi en fallback (GLM GLM-4.7
    épuisé → Kimi k3.1-pro) — l'expérience 15/10 (« les étapes de repli forment moins bien les appels d'outils »)
    s'applique : si une rafale THREAD-FAIL réapparaît, croiser avec le hub AVANT d'incriminer le prompt.
+   **Taille des skills du bot (mesuré 20/12)** : `python -c "import pathlib;print(len(pathlib.Path(r'C:\Users\MYIA\.hermes\skills\cluster-ops\cluster-coordination-check\SKILL.md').read_text(encoding='utf-8')))"` (idem `skills\hermes-pr-review-lane\SKILL.md`).
+   Plafond `skill_manage` = 100 000 caractères ; l'outil `patch` du bot n'a PAS cette garde (le 20/12 à 06:31Z il a
+   ajouté une leçon de 7 lignes). ≥ 95 000 ⇒ `[WARN]` + nouvelle scission au feu même. Une leçon ajoutée par `patch`
+   dans SKILL.md malgré la section « Taille de ce fichier » ⇒ le dire. Un `skill_manage` réussi n'est PAS la preuve.
 4. **Reviews postées** (hôte) : les reviews du bot, plus récentes d'abord, tous dépôts, en UN appel :
    `gh api graphql -f query='query { user(login:"clusterManager-Myia") { contributionsCollection { pullRequestReviewContributions(first: 100, orderBy:{direction: DESC}) { nodes { pullRequestReview { submittedAt state body commit { oid } } pullRequest { number repository { nameWithOwner } } } } } } }'`
    Instrument versionné : `python roosync-cluster/scripts/check-review-bodies.py <ISO du fire précédent>`
