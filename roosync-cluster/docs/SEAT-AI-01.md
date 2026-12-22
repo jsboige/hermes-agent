@@ -275,6 +275,58 @@ after the proof; only the volume-backup copies listed above remain until their a
 ask myia-po-2025:claudish for it again. Hub commitment (14/12 22:15Z): the fleet key is not
 revoked before the switch is measured; the proof DM went out 15/12 20:01Z.
 
+## state.db contention — measured 2026-12-22 (cron mortality, lock ownership)
+
+**Symptom.** Cron mortality swung from 16 % (21/12 00:00Z→12:00Z) to **52 %** (21/12 23:45Z→22/12
+11:53Z: `executions.db` = 46 runs, 22 completed, 24 failed). Dominant errors: `session storage busy`,
+`WriterMutexTimeout`, `No reply: the turn stopped while a tool result was still pending`. The
+`hermes-cron-output-watchdog` alerted Telegram at 09:55:43Z (RUN-ERROR family, sent=True); later
+alerts suppressed by the 3 h per-family cooldown. **This is a mortality measure, not a lost-work
+verdict**: all 3 reviews cited in the window's pr-review reports are posted at REST, tour T#272 was
+published (00:46:14Z), and notebook-audit cycles 1738–1740 were closed by NanoClaw.
+
+**Lock-owner lines.** On 22/12 `agent.log` (= `errors.log`) holds **705 writer-mutex warnings**
+(0 `session_search` calls the whole day — so searches are NOT the cause of this wave). Grouped:
+472 `sessions:touch_session_activity`, 113 `coordination:SQLiteCoordinationRepository._ledger_write`,
+26 `refresh_turn_lease`, 18 `try_acquire_turn_lease`, 13 `usage:update_token_counts`,
+11 `sessions:_write_model_config_patch`, 8 `clear_session_activity_labels`,
+3 `messages:_execute_transcript_write`, 3 `_local:commit_local_session`, 3 `sessions:_insert_session_row`.
+0 `read pool at capacity`, 0 FTS-merge failure, 1 checkpoint logged. The long holder is **not
+identified**: candidates are a long read on the writer connection, a checkpoint, or an FTS merge.
+
+**Correction of the previous note (22/12):** the lock-owner line
+`PID 606 … holds db bytes 1073741824-1073741825 lock on state.db` is a SQLite **PENDING** byte lock,
+not RESERVED. Proof in the image: `persistence/sqlite/_state/lockowners.py` sets
+`_PENDING_BYTE = 0x40000000` (1 073 741 824) and `_MAIN_LOCK_NAMES = {_PENDING_BYTE: "PENDING",
+_PENDING_BYTE + 1: "RESERVED"}`. The earlier "RESERVED" reading was a truncated line.
+
+**Code facts (image `sync-20261203`, `/opt/hermes/persistence/sqlite/` — the checkout is older):**
+
+- `_state/write.py`: `_execute_write` takes the Python mutex (`writer_mutex_until`), then
+  `BEGIN IMMEDIATE` → callback → `commit()`. `maintain_after_commit`: `_CHECKPOINT_EVERY_N_WRITES = 50`,
+  `_FTS_MERGE_EVERY_N_WRITES / _FTS_MERGE_MAX_PAGES_PER_INDEX / _FTS_MERGE_COMMANDS_PER_PASS =
+  1000 / 500 / 4`. `_log_writer_owner` prints one line per 30 s and names an untracked holder as
+  "a read served on the writer connection, a checkpoint or maintenance".
+- `_holder.py` `_read_ctx` (~675–700): **outside WAL (journal_mode=delete on the 9p volume) every
+  read goes through the writer connection under `self._lock`** with `PRAGMA busy_timeout` — so a
+  long read blocks every writer. `_try_wal_checkpoint` at 1295.
+- `_schema.py:1821` `_try_incremental_merge_fts` / `_merge_fts_incrementally` also hold `holder._lock`.
+
+**Bot-side amplifier observed.** During these episodes the bot issues direct terminal/sqlite commands
+on `state.db` (log excerpts truncated at 260 chars, 120–600 s timeouts; one
+`Terminal pre-execution guard did not finish within 180s` at 10:02Z).
+
+**Mitigation taken 2026-12-22 12:06Z.** Bot memory `~/.hermes/memories/MEMORY.md` (4 071 → 4 249
+chars, limit 4 400; backups `bot-memory-20261222T120609Z`): the previous rule "`session_search`:
+exact identifier only" is **replaced by a ban** on `session_search` in cron jobs (interactive gateway
+sessions not covered), plus "never run direct `sqlite3` commands on `state.db` in a cron job either".
+Rationale: in DELETE mode ANY read rides the writer connection, so restricting the query shape does
+not bound the stall. Effect to re-measure at the next fire (mortality, mutex counts, `session_search`
+calls, which long holder).
+
+**Not done (needs owner decision / Q17):** purge + VACUUM of `state.db` (5 515 358 208 o = 5,52 Go,
++47 Mo/12 h), journal-mode change, FTS merge tuning. No service cut without GO (17/12 freeze).
+
 ## Live-config mitigations (volume `config.yaml`, not in the repo)
 
 - **`agent.disabled_toolsets: [search]`** (2026-10-15 20:03Z) — **LIFTED 2026-10-18 13:4xZ.**
