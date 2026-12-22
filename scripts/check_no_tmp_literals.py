@@ -222,6 +222,26 @@ def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]
 _BASELINE: dict[str, int] = {
     # a tree listing inside a fenced code block; an inline marker would render on the page
     "website/docs/getting-started/nix-setup.md": 1,
+
+    # --- jsboige/hermes-agent fork (2026-12-22, PR #29) -------------------------------------
+    # Pre-existing hits, exact count per file. One more literal /tmp in a listed file, or a new
+    # one anywhere else, still fails the check. Prune at each upstream sync: drop an entry as soon
+    # as the scan reports it stale. Fork-owned files carry container-side Linux paths, in scripts
+    # and in the prose that describes them. hermes-restore-config.sh writes part of its config
+    # through heredocs, where an inline marker would land in the generated file, hence an entry.
+    "CLAUDE.md": 4,
+    "roosync-cluster/scripts/hermes-lifecycle-test.sh": 2,
+    "roosync-cluster/scripts/hermes-restore-config.sh": 23,
+    # Upstream files: debt of the synced snapshot, not this fork's to vouch for with a marker.
+    "environments/benchmarks/yc_bench/default.yaml": 1,
+    "environments/benchmarks/yc_bench/yc_bench_env.py": 2,
+    "environments/hermes_base_env.py": 1,
+    "environments/hermes_swe_env/hermes_swe_env.py": 1,
+    "environments/tool_context.py": 1,
+    "optional-skills/mlops/hermes-atropos-environments/SKILL.md": 1,
+    "optional-skills/mlops/hermes-atropos-environments/references/usage-patterns.md": 4,
+    "tools/environments/local.py": 2,
+    "website/docs/user-guide/skills/optional/mlops/mlops-hermes-atropos-environments.md": 1,
 }
 
 
