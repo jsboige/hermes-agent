@@ -349,8 +349,88 @@ run is recorded `completed`, 1 of 13 runs over the last 3 h (7.7 %, under criter
 as live (dedicated fp `537004e9187d`), plus `API_SERVER_KEY` (generated per boot, absent from live);
 **no key at the old fleet fingerprint `6302afdcc061`** in any copy.
 
-**Not done (needs owner decision / Q17):** purge + VACUUM of `state.db` (5 515 358 208 o = 5,52 Go,
-+47 Mo/12 h), journal-mode change, FTS merge tuning. No service cut without GO (17/12 freeze).
+**Not done (needs owner decision / Q17):** journal-mode change, FTS merge tuning. No service cut
+without GO (17/12 freeze). **The purge + VACUUM is DONE (23/12, see the next section).**
+
+## Q17 — state.db purged offline on 2026-12-23 (5.63 GB -> 1.30 GB)
+
+**GO:** the user's "oui à tout" (relayed by myia-ai-01:CoursIA, `msg-20261223T073035-bbod8t`):
+"30 minutes d'arrêt pour alléger la base… puis 14 jours de conservation… À appliquer par le harnais
+du siège". So this was a **harness-side gesture**, not a bot cron, announced on `global` (+
+`machine`) before the stop.
+
+**Method** (tool: [roosync-cluster/scripts/state-db-offline-prune/](../scripts/state-db-offline-prune/README.md)):
+copy the base into a throwaway container from the seat image (no bind mount, no port), let Hermes' own
+`session_retention.run_auto_prune_and_vacuum(store, admin, retention_days=14, vacuum=True,
+min_interval_hours=0, min_vacuum_interval_days=0)` prune and compact it there, then copy it back.
+An in-place VACUUM on the 9p bind mount would have had an unmeasurable duration.
+
+**Result (real run, applied at 14:08Z):** 6 250 sessions pruned, 7 561 -> 1 311 (the Telegram
+conversation kept), **5 631 799 296 -> 1 300 725 760 bytes**, pages 1 374 951 -> 317 560, freelist 269 -> 0,
+`integrity_check` ok before and after, header bytes 18-19 = `[1, 1]` (rollback journal) on the replaced
+file and **still `delete` after the gateway opened it**. On 9p the code detects the cross-VM mount and
+warns about WAL; on the plain overlay of a throwaway container it switches to WAL unless
+`database.journal_mode` is set, which is why the driver puts `delete` back explicitly.
+
+**Backup:** `C:\Users\MYIA\hermes-backups\q17-20261223T140112Z\` — `state.db.full` (sha256
+`be670208f9911b41cf1402690b40d986ab13b470d620fe6ff00bfa64b509b3a4`, source == copy), `config.yaml.pre`,
+`state.db.pruned` (sha256 `053b37796f02ca9d1ef3b9014305a285ad3c4bfd6fd339538767b84e3fe60c90`),
+`pruned_ids.json` (6 250 ids), `sessions-pruned\` (645 transcript files, 146 MB, MOVED not deleted),
+`README.txt`. Rollback = container stopped, `state.db.full` copied over `state.db`, start.
+
+**Downtime, honestly measured:** container stopped 13:41:39Z -> 14:08:22Z (26 min 43 s, inside the
+30 min), but Telegram was reachable again only at 14:15:57Z = **34 min 22 s after the gateway stopped,
+4 min past the bound**. Two causes: a WSL/Docker stop from another lane's test bench at ~13:42:43Z cut
+the first attempt mid-`docker cp` (nothing was changed; the base was re-proven unchanged by sha256 at
+13:58Z), and the boot itself took 7 min 35 s from `docker start` to Telegram healthy (~2 min of it the
+cont-init auto-backup). Dry-run promise vs reality: on a quiet machine the stop-to-start is under 3 min;
+here 52 containers were coming back.
+
+**Cron fires inside the stop were not replayed:** ping 13:54Z, pr-review 14:05Z, inbox 14:08Z. The next
+pr-review went at 14:16Z; at 14:42Z there were 4 completed runs, 2 in flight (pr-review 14:16Z, audit
+14:20Z), 0 failed. Tour 12:13Z was validated by the tour watchdog (`ok=83`) before the stop;
+cron-output watchdog OK at 13:41Z, 14:14Z, 14:41Z; review watchdog OK at 14:37Z.
+
+**Retention now lives in the volume's `config.yaml`, ABOVE the RooSync marker** (the restore script
+strips everything below it, and the ruamel round-trip preserves unknown keys):
+
+```yaml
+sessions:
+  auto_prune: true
+  retention_days: 14
+```
+
+The block survived the restore at the 14:08Z boot (re-read after the script ran) and three config loads.
+
+**The contention did not improve on the first window:** 14 writer-mutex warnings in the 25 minutes after
+the boot (~34/h), against 15–40/h before the purge. On the full 71 min to 15:19Z: 25 warnings (~21/h),
+and **none after 15:04:32Z** — it calmed down by itself, still no identified long holder, still no
+evidence the purge was a remedy. Sessions after the boot (15:19Z): 7 completed, 1 running, 0 failed.
+
+### Lessons for the next maintenance of this seat
+
+- The two instruments that must be exact: the *header bytes* of the file (not only `pragma
+  journal_mode`, which reads the live mode) and the *sha256 of the live base against the backup* after
+  any interruption. An `aborted` outcome is not data loss: look at `replaced` and at the rollback block.
+- The driver was rehearsed twice on a copy (12:05Z, 12:35Z) and through a sandbox with a fake container
+  (success and forced-failure paths) before the real stop; both real-path bugs it caught (a duplicate
+  `name=` in a log call, a stale `next_run_at` blocking the window forever) were harness-side, not in
+  Hermes.
+- My boot observer printed "gateway up: false" for 25 minutes because its success predicate looked for
+  the string "python" inside a process COUNT. `gateway.lifecycle.json` `phase` was already `running` from
+  14:16Z. **A probe's success predicate is itself an instrument.**
+- Two driver defects found while *packaging* it for the repo, both fixed and re-proved before the
+  commit: (1) `--plan` used to write the same `apply-result.json` as a real run, so asking for a plan
+  after the maintenance overwrote the run's structured result — only the per-step log survived (preserved
+  in the backup's `run-evidence/`); a plan now writes `plan-result.json`, and exits 1 on a refused
+  preflight so `--plan && --apply` stops there. (2) The config step used to *raise* when the block was
+  already present, so a re-run on this seat would have aborted before doing anything; the block is now a
+  no-op when it matches and a refusal when the owner changed the values. The sandbox's success path also
+  asserts that second pass, and the "LIVE volume bytes" line it prints was renamed: it reads the *real*
+  seat's base, not the sandbox's, and is not part of the verdict.
+- The Windows-footgun gate's CI `--all` scan does NOT walk `roosync-cluster/` (roots: `hermes_cli`,
+  `gateway`, `tools`, `cron`, `agent`, `plugins`, `scripts`, `acp_adapter`). New files under
+  `roosync-cluster/` must be passed to it by path, explicitly; a green `--all` says nothing about them.
 
 ## Live-config mitigations (volume `config.yaml`, not in the repo)
 
