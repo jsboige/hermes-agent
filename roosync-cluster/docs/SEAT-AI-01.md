@@ -525,3 +525,51 @@ against 8–15 per 10 min before. Zero liveness exits. inbox-poll completed in 2
 **Still open**: purge of the 17 641 `gateway.admission.result.v1.*` rows; the other LIKE/GLOB scans
 of `state_meta` (`authority/_local.py:176`, `authority/_runtime_ends.py:139`,
 `housekeeping/_retirement.py`); the provider 429/529 axis; upstream issue + PR for both patches.
+
+## 2026-12-23 night — review guard fixed, provider fallback chain enabled, residual write contention measured
+
+**Second defect, found while verifying the first repair (21:30Z–23:40Z).** The bot had posted **no
+`[Hermes]` review since 15:31:14Z** with 107–113 PRs open: `cron/github_review_guard.py`'s duplicate
+rule skipped any PR already reviewed by **anyone** — including lane `myia-ai-01:CoursIA`, which reviews
+under the GitHub account `myia-ai-01`. The two agents silently neutralised each other. The guard was
+stricter than the lane's written rule ("post only if no `[Hermes]`/`[NanoClaw]` review on the current
+head"). Fixed to count only fleet reviews (marker `[Hermes`/`[NanoClaw` **or** the shared account),
+deployed with sha256 `83db8dba…`, validated live on the predicate (`#34140` 1→0, `#34171` 1→0, `#34045`
+2→2 still blocked) and end-to-end: review id `6488277670` posted **23:07:31Z** on CoursIA #34184 (head
+`c039d6c5`, CONCERNS 0 P1 / 0 P2 / 3 P3), run `completed` 23:10:49Z, 1/2 reviews posted, #34208 skipped
+(an `myia-ai-01` APPROVED had landed on the exact head at 22:39:20Z). The POST runs in a separate
+`python3 -c` process, so the patched module is picked up **without a gateway restart**.
+
+**Provider axis, measured (23:30Z, from inside the container).** The hub (192.168.0.50:3000) is the
+only provider: `ANTHROPIC_BASE_URL` and `GLM_BASE_URL` point at the **same hub with the same key**
+(`hermes-bot`) ⇒ a `provider: zai` fallback shares the primary's quota (that is why the 16/12 opt-in
+existed). The key's allow-list (403 body): **`claude-sonnet-4-6, glm-4.5-air, glm-5.3, local-agent`** —
+every other catalogue model is refused. The chain was **empty** (`fallback_providers: []`) during the
+23:05–23:07Z storm (`APIConnectionError` + `429 Rate limit reached for requests`). Probes:
+`glm-4.5-air` = 2 timeouts at 60 s then 200 on the anthropic wire, 4/4 (1.0–16.9 s) on the openai
+wire; `claude-sonnet-4-6` = 4/4 in 1.3–2.8 s, served by `glm-5.4`. **Enabled**:
+`fallback_providers: [{provider: zai, model: claude-sonnet-4-6}]` on the live config (backup
+`config.yaml.pre-fallback-20261223T232632Z`) and made durable by `HERMES_FALLBACK_MODEL=claude-sonnet-4-6`
+in `.env.secrets` — the restore script rewrites the chain at every boot from that variable (mechanism
+unchanged, only the value). Validation: `hermes fallback list` + `hermes fallback check --live` →
+Config ok / Auth ok / **Live ok 5 124 ms**.
+
+**Model alias (reported to the hub owner, `myia-po-2025:claudish`, DM `hermes-hub-model-alias-20261223T2332Z`).**
+The `model` field of the hub's answers: the **`glm-5.3` alias was served by `MiniMax-M3.1-Flash` 4/4**,
+`claude-sonnet-4-6` by `glm-5.4` 3/7 and MiniMax 4/7, `glm-4.5-air` by itself. The bot answered that
+evening on a Flash model, not glm-5.3 — which matters for the quality of its reviews.
+
+**Residual write contention (the durable fix is Maintenance's gesture).** Zero liveness freezes since
+20:36Z (2 h 50). But **15 write-patience failures in 2 h 35 (~6/h)** and one killed cron run
+(ping-intercom 22:00:51Z). The holders are now named: transcript writes
+(`messages:_execute_transcript_write`), the coordination ledger (`refresh_turn_lease`,
+`sweep_orphaned_completions`), "untracked" reads served on the writer connection, and the gateway's own
+write (the lock probe saw the gateway pid 31077 holding RESERVED past the 1 GiB mark of the 1.30 GB
+store at 22:00:37Z and 22:50:07Z). **The auto-prune hypothesis is withdrawn**: no
+`state.db auto-maintenance` / VACUUM trace in the logs, and `session_retention.py:164` shows that pass
+runs at startup only, under its own lock. The cause is structural: a 1.30 GB store on a 9p mount ⇒
+`journal_mode=delete` ⇒ reads and writes contend for the same lock; upstream says the same
+(`persistence/sqlite/admin/_doctor.py:93`, `hermes_cli/doctor_platform.py:182` — "move the database onto
+a native/named volume"), and the store path is fixed (`persistence_assembly.py:200`:
+`<HERMES_HOME>/state.db`). Asked to `myia-ai-01:Maintenance` (DM 21:05Z, relaunched 23:33Z with the
+measurements above and a script offer); the Docker and backup gestures are theirs.

@@ -40,6 +40,15 @@ fi
 # run to a dead model and killed it (3 runs, 15/12 20:07 x2 and 23:47).
 # Unset HERMES_MAIN_MODEL -> previous behaviour, so the po-2026 seat is untouched. The value
 # is applied in the custom-provider block below (after the sed, which normalises old names).
+# 2026-12-23 (ai-01 seat): the fallback is re-enabled on THIS seat with
+# HERMES_FALLBACK_MODEL=claude-sonnet-4-6 (measurements: roosync-cluster/docs/SEAT-AI-01.md).
+# The hub key 'hermes-bot' allow-lists claude-sonnet-4-6, glm-4.5-air, glm-5.3, local-agent
+# (403 on every other catalogue model), and on this seat the zai route IS the hub with the
+# SAME key (GLM_BASE_URL == ANTHROPIC_BASE_URL) -> the fallback buys a model swap, not a
+# separate quota. glm-4.5-air is not the choice: 2 timeouts at 60 s on the anthropic wire
+# (23/12 23:30Z); claude-sonnet-4-6 answered 4/4 in 1.3-2.8 s, served by glm-5.4.
+# Verified: `hermes fallback check --live` -> Config ok / Auth ok / Live ok / 5124 ms.
+# The mechanism below is unchanged (variable in, chain out); only the value moved.
 if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
     echo "  -> Setting model: $HERMES_MAIN_MODEL (exact id on the dedicated hermes-bot key; fallback=${HERMES_FALLBACK_MODEL:-none})"
 else
