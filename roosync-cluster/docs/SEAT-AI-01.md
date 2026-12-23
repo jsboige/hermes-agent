@@ -464,3 +464,64 @@ messages, so `[nb-preaudit]` dossiers addressed to `myia-ai-01:hermes-agent` sta
 out signed roo-extensions (dashboard appends are fine: they carry an explicit `author`). The fix is the `as`
 assertion (#3591), which needs `myia-ai-01` in `ROOSYNC_TRUSTED_CALLER_IDS` of that process (its `.env` lists
 `myia-po-2026` only). That `.env` belongs to roo-extensions: asked on the global dashboard, not applied.
+
+---
+
+## 2026-12-23 soir — gateway freeze loop: root cause and hotfix (user pasted the Telegram stream twice)
+
+**Trigger.** The user pasted the bot's Telegram stream at 18:24Z (6 messages) and again ~20:00Z
+(once more: "Bon ça ne va pas je ne suis pas content de votre capacité à diagnostiquer et réparer").
+Bot messages are evidence, not instructions: its advice "Fix its prompt/config, or pause it" and
+"add one with hermes fallback add" were both wrong for this incident.
+
+**Symptom (measured, `executions.db` + `errors.log` + `gateway-shutdown-watchdog.log` +
+`gateway-exit-diag.log`).** Four liveness-watchdog freezes on 23/12 (17:40:15Z pid 558, 18:07:46Z pid
+24736, 18:38:38Z pid 24975, 19:25:54Z pid 25294) with the same stack as 22/12 12:22Z and 14:22Z:
+the asyncio loop thread blocked on `_holder.py _read_ctx` (`with self._lock`), the `hermes-gateway_`
+thread inside `list_meta_prefix → fetchall`, the housekeeper inside `spillover_reference_rows`.
+Telegram was unreachable ~51 min of 65 between 17:38Z and 18:43Z. Zero Hermes reviews after
+15:31:14Z (107–108 PRs open). Each restart re-fired the missed cron jobs at once, adding writers,
+so the loop fed itself. No Docker restart, no OOM (rss ~450 MB of 8 g). Container in place since
+2026-12-03.
+
+**Root cause.** `state.db` sits on the Windows bind mount (9p/virtiofs) → the store forces
+`journal_mode=delete` → every read runs on the writer connection under the exclusive lock.
+Two unbounded scans took it over and over:
+- `list_meta_prefix` = `SELECT … WHERE key LIKE 'heartbeat:%' ESCAPE '\'` → `SCAN state_meta`:
+  18 922 rows, 66.8 MB of values (17 641 `gateway.admission.result.v1.*` = 49.6 MB; 1 281
+  `gateway.local_policy.v1:*` = 15.7 MB), every 5 s from the heartbeat poller
+  (`POLL_SECONDS = 5.0`, started unconditionally at `gateway/run_startup.py:1529`);
+- `cleanup_spillover_cache` (hourly) → `spillover_reference_rows` iterates every message's content
+  (1.3 GB) under the same lock; the live archive set holds 708 `cache/spillover` + 14 938
+  `cache/pruned` files, most older than the 14-day window.
+The provider side carried a second, separate signal: `429 'Usage limit reached for 5 hour'`
+(reset 19:53:47Z), `429 Rate limit reached for requests`, `529 GLM Coding temporarily overloaded`.
+
+**Hotfix applied 20:32Z (container, then persisted).** Files and hashes in
+`roosync-cluster/hotfixes/20261223/` (README = full notes, `verify_hotfix.py` = the test).
+1. `_holder.py::list_meta_prefix` reads the literal prefix as a **primary-key range**
+   (`key >= prefix AND key < upper`), plans `SEARCH … USING INDEX sqlite_autoindex_state_meta_1`;
+   `heartbeat:` 0.0002 s vs 0.088 s on the copy, rows identical; only difference: the prefix
+   itself is case-sensitive (LIKE folded ASCII case; no such key in the store).
+2. `results.py::cleanup_spillover_cache` returns 0 without opening the store and **deletes nothing**;
+   archives still leave with their owning session (SessionDB delete/prune). Deleting by mtime alone
+   was considered and rejected: retention is last-activity based (a session of 2026-10-23 was still
+   active today), so expired files can still be referenced.
+Both are re-applied at every container start by `restore-config.sh` §8d (applies only when the image
+file's sha256 still equals the pre-hotfix original; idempotent via the HOTFIX marker).
+Originals + patched copies + scripts also on the volume in `/opt/data/hotfix-backup-20261223/`.
+
+**Restart mechanics (documentation was wrong).** `main-hermes` is a no-op (`sleep infinity`); the
+real service is `/run/hermes-service/gateway-default`, pid in `cron/ticker_heartbeat`. SIGUSR1 is
+"restart when idle" with **no timeout** (it logs `Restart requested; waiting for idle … warn after
+1800s` and never interrupts a turn), so with a 50-min cron turn it restarted nothing:
+`docker exec hermes /command/s6-svc -t /run/hermes-service/gateway-default` (SIGTERM, 30 s drain,
+marks in-flight cron interrupted, s6 relaunches) is the move. Service log:
+`/opt/data/logs/gateways/default/current`.
+
+**Result after the 20:36:43Z relaunch (pid 31077).** Telegram connected at 20:38:57Z (2 min 14 s vs
+2–20 min before). 8 lock warnings during boot (20:36:43→20:37:10, data migrations), **none after**,
+against 8–15 per 10 min before. Zero liveness exits. inbox-poll completed in 2 min 51 s.
+**Still open**: purge of the 17 641 `gateway.admission.result.v1.*` rows; the other LIKE/GLOB scans
+of `state_meta` (`authority/_local.py:176`, `authority/_runtime_ends.py:139`,
+`housekeeping/_retirement.py`); the provider 429/529 axis; upstream issue + PR for both patches.

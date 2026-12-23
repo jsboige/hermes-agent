@@ -1128,6 +1128,41 @@ ZCEOF
 echo "import zz_claudish_thinking_patch" > "$SP_DIR/zz_claudish_thinking_patch.pth"
 echo "  -> Anthropic SDK streaming hardening installed (sitecustomize)"
 
+# 8d. RooSync hotfix 2026-12-23 (seat ai-01): state.db scan hotspots — gateway freeze loop.
+# Evidence: roosync-cluster/docs/SEAT-AI-01.md ("2026-12-23 soir — gels de la passerelle"),
+# ticket Q18 on the global dashboard. Applied ONLY when the image file still matches the sha256
+# of the pre-hotfix original (an upstream sync that changes the file -> skipped, never
+# overwritten) and the patched copy is present on the volume (deployed from
+# roosync-cluster/hotfixes/20261223/). Idempotent: the HOTFIX marker in the file -> no-op.
+#   _holder.py  list_meta_prefix: LIKE scan -> primary-key range. The 5 s heartbeat poller held
+#               the exclusive state.db lock for a 18 922-row / 66.8 MB SCAN every 5 s.
+#   results.py  cleanup_spillover_cache: returns 0 (no store read, no deletion). The hourly age
+#               sweep iterated every message's content (1.3 GB) under the same lock.
+HF_DIR="$DATA/roosync-hotfixes/20261223"
+_hf_apply() {  # $1 = file name in HF_DIR, $2 = target in the image, $3 = sha256 pre-hotfix
+    if [ ! -f "$HF_DIR/$1" ] || [ ! -f "$2" ]; then
+        echo "  -> hotfix $1 not present (volume copy or image file missing) — skipped"
+        return 0
+    fi
+    if grep -q 'HOTFIX (seat/ai-01, 2026-12-23)' "$2" 2>/dev/null; then
+        echo "  -> hotfix $1 already applied"
+        return 0
+    fi
+    _hf_cur=$(sha256sum "$2" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_hf_cur" != "$3" ]; then
+        echo "  -> WARN hotfix $1 SKIPPED: $2 sha256 ${_hf_cur:-unreadable} != pre-hotfix $3 (upstream changed the file)"
+        return 0
+    fi
+    cp -p "$2" "$2.pre-hotfix-20261223" 2>/dev/null || echo "  -> WARN could not save $2.pre-hotfix-20261223"
+    if cat "$HF_DIR/$1" > "$2"; then
+        echo "  -> hotfix $1 applied to $2"
+    else
+        echo "  -> WARN hotfix $1 write failed on $2"
+    fi
+}
+_hf_apply _holder.py /opt/hermes/persistence/sqlite/_holder.py b289c69a3448f7e2e1e470b4740cbc9b5a35cf12cc1407b459aeee5dce5aad4f
+_hf_apply results.py /opt/hermes/tools/results.py a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900
+
 # 9. Verify everything
 echo ""
 echo "=== VERIFICATION ==="
