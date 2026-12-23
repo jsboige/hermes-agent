@@ -500,8 +500,13 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       (écrit après la bascule, 2 380 673 B), `config/` (5 `config.yaml.pre-docker-migrate.*`, sans `.env`) et `skills/`. Purge
       antérieure 15/12 20:00Z : pièce jointe du store (`0a6fdc46-9490-4d83-abbe-0629d4a975cd`), dossier
       `%TEMP%\hermes-key-transfer-20261215\` (9 fichiers : 2 portaient l'ancienne clé, 1 la nouvelle) et `/tmp/hh-dryrun` du
-      conteneur. À chaque feu : vérifier que `/opt/data/backups/` ne contient plus que `auto-20261215-192121.tar.gz` +
-      `config/` (5 fichiers) + `skills/`.
+      conteneur. **Révision 23/12 (mesuré après 3 boots le 22/12 : 12:59Z, 13:04Z, 15:00:57Z)** : `backups/` n'est plus figé —
+      chaque boot ajoute un `auto-<ts>.tar.gz` (rotation 3) et le `docker_config_migrate` upstream écrit des
+      `config.yaml.good.*` / `config.yaml.pre-docker-migrate.*` / `.env.pre-docker-migrate.*`. Le contrôle qui compte :
+      comparer les copies `.env.pre-docker-migrate.*` au live **par noms de clés + empreintes sha256, jamais de valeur** —
+      mêmes 15 clés (`ANTHROPIC_TOKEN`/`GLM_API_KEY` à l'empreinte dédiée `537004e9187d`), plus `API_SERVER_KEY` (généré par
+      boot, absent du live), et **aucune clé à l'ancienne empreinte de flotte `6302afdcc061`**. Ne pas supprimer sans
+      décision de purge.
 - [x] **Compression de contexte — route auxiliaire basculée sur `custom:claudish` / `glm-5.3`, raisonnement coupé (fait 17/12
       ~00:57Z, feu 16/12 23:53Z ; reste = suivre la tenue).** Mesure 24 h avant (15/12 18:45Z→16/12 22:30Z, télémétrie
       `"event":"compression_attempt"` d'`agent.log`) : **34 tentatives = 16 commitées en repli sur le modèle principal

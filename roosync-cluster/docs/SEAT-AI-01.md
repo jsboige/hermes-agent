@@ -324,6 +324,31 @@ Rationale: in DELETE mode ANY read rides the writer connection, so restricting t
 not bound the stall. Effect to re-measure at the next fire (mortality, mutex counts, `session_search`
 calls, which long holder).
 
+**Effect measured at the 23:53Z fire (22/12 23:54Z → 23/12 00:08Z).** `executions.db` since 13:08:30Z:
+52 runs = 43 completed, 8 failed, 1 unknown; **all 8 failures and the unknown closed at or before
+15:08Z**, across the machine Docker-guard cuts reported by ai-01:Maintenance (12:53:37Z, 14:58:19Z) —
+the container was restarted at **15:00:57Z** (`StartedAt`; NOT recreated: `Created` 2026-12-03, same
+id, same 9p bind mount; `RestartCount` 0; guard state `relaunches` 2026-12-22T16:07:34+01:00; gateway
+log: Telegram healthy 13:07:29Z then 15:07:29Z). Deaths 13:35–14:55Z: `No reply: the turn stopped
+while a tool result was still pending`, `idle for 602s`, `WriterMutexTimeout` (12:08Z and 14:08Z),
+`Cron admission missing`, `cron fire ownership was lost`, `interrupted`, 1 `unknown` ("Scheduler
+restarted after this execution's owner exited"). **Since 15:00:57Z: 43/43 completed, 0 failed
+(8 h 50).** The ban holds (0 `session_search` lines in `agent.log` on 22/12) but is NOT sufficient
+by itself: the contention kept killing until 14:58Z. Writer-mutex warnings per hour (errors.log):
+44–70/h for 00–11Z → 25–48/h at 12–14Z → **10–39/h since 15:00Z** (1 008 for the day; last at
+23:42:16Z, "held by an untracked holder"). So the contention persists, weaker; the long holder is
+still unidentified, and the stop of the deaths coincides with the 14:58Z Docker Desktop cut (a fresh
+9p/Docker state), not with the 12:06Z ban. One silent-failure class returned at 23:45:30Z: the
+pr-review run (23:05→23:45Z) died on a malformed `skill_manage` call (`missing required
+parameters: operations`) AFTER posting review `6470506013` (23:38:43Z, CoursIA#33823) and its DONE
+(23:40:49Z) / STATUS (23:43:36Z) — work not lost, the report tail is the abort (THREAD-FAIL), the
+run is recorded `completed`, 1 of 13 runs over the last 3 h (7.7 %, under criterion d). `state.db`
+5 562 449 920 o (5.56 Go) at 23/12 00:06Z, +46.7 Mo since 13:28Z (~4.4 Mo/h). Boot added backups:
+`auto-20261222-130622.tar.gz` and `auto-20261222-150223.tar.gz` (rotation 3), three
+`.env.pre-docker-migrate.*` copies — compared by key names + sha256 fingerprints only: same 15 keys
+as live (dedicated fp `537004e9187d`), plus `API_SERVER_KEY` (generated per boot, absent from live);
+**no key at the old fleet fingerprint `6302afdcc061`** in any copy.
+
 **Not done (needs owner decision / Q17):** purge + VACUUM of `state.db` (5 515 358 208 o = 5,52 Go,
 +47 Mo/12 h), journal-mode change, FTS merge tuning. No service cut without GO (17/12 freeze).
 
