@@ -4,6 +4,7 @@
 **Role:** Cluster coordinator (routing, audit) + active Telegram gateway bot
 **Host:** myia-po-2026 (Windows 11, Docker Desktop)
 **Parent issue:** #1862
+**Seat state (2026-12-17):** on hold since 2026-11-24 — the production bot runs on the `ai-01` seat; the container on po-2026 is stopped on purpose and is never started or restarted during the hold. From po-2026 the lane runs the read-only surveillance routine `/surveillance-retour`; see "Deployment (po-2026)" in the root `CLAUDE.md`.
 
 ---
 
