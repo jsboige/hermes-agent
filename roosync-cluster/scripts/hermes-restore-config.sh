@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Hermes post-rebuild config restore
 # Usage: docker exec hermes bash /opt/data/restore-config.sh
 # Or from host: ./roosync-cluster/scripts/hermes-restore-config.sh

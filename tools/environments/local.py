@@ -1086,7 +1086,7 @@ class LocalEnvironment(BaseEnvironment):
         # /root has chmod 755 — the kernel denies chdir for non-owners in some
         # Docker security contexts.  See incident 2026-06-05 (48h+ debugging).
         if _popen_cwd and not _IS_WINDOWS:
-            _is_root_user = os.getuid() == 0
+            _is_root_user = os.getuid() == 0  # windows-footgun: ok — POSIX-only branch
             # Broader check: any path that starts with /root or that we can't chdir to
             _cwd_is_root = _popen_cwd == "/root" or _popen_cwd.rstrip("/") == "/root"
             if not _is_root_user and _cwd_is_root:
@@ -1095,7 +1095,7 @@ class LocalEnvironment(BaseEnvironment):
                     "cwd is %r but running as non-root user (UID %d); "
                     "falling back to %s to prevent PermissionError",
                     _popen_cwd,
-                    os.getuid(),
+                    os.getuid(),  # windows-footgun: ok — POSIX-only branch
                     _fallback,
                 )
                 _popen_cwd = _fallback
@@ -1110,7 +1110,7 @@ class LocalEnvironment(BaseEnvironment):
                         "cwd %r is inaccessible (UID %d): %s; "
                         "falling back to %s to prevent PermissionError",
                         _popen_cwd,
-                        os.getuid(),
+                        os.getuid(),  # windows-footgun: ok — POSIX-only branch
                         _e,
                         _fallback,
                     )
