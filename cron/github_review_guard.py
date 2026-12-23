@@ -604,16 +604,29 @@ if [ "$LOGIN" != "$EXPECTED" ]; then
     exit 0
 fi
 
-# GET reviews, count entries whose commit_id matches $SHA.
-# --paginate pulls all pages; gh >= 2.100 rejects --slurp with --jq, so each
-# page's count lands on its own line and awk sums them to a single integer.
-# A naive per-line comparison would misread "0\n0" as a duplicate (false
-# SKIP_DUP) — the awk sum keeps one integer.
+# GET reviews, count entries whose commit_id matches $SHA AND that are
+# FLEET reviews — a review carrying the [Hermes] / [NanoClaw] marker, or one
+# posted under the lane's own login ($EXPECTED). --paginate pulls all pages;
+# gh >= 2.100 rejects --slurp with --jq, so each page's count lands on its own
+# line and awk sums them to a single integer. A naive per-line comparison
+# would misread "0\n0" as a duplicate (false SKIP_DUP) — the awk sum keeps
+# one integer.
+#
+# 2026-12-23 (seat ai-01) — HOTFIX (seat/ai-01, 2026-12-23): the filter used to count ANY
+# review on that SHA.
+# The lane's written rule ("poster seulement si aucune review [Hermes] /
+# [NanoClaw] sur la SHA de tete courant", roosync-cluster/prompts/
+# hermes-pr-review.prompt.md) is narrower, and the code was stricter than the
+# rule: another fleet account's review on the same head (measured 23/12: the
+# lane myia-ai-01:CoursIA reviews under the GitHub account `myia-ai-01`)
+# silenced this lane entirely — 0 Hermes review in 6.2 h (last 15:31:14Z)
+# while the review-watchdog correctly alarmed, on a queue it was not the
+# first to touch. Now only a fleet review blocks the POST.
 N=$("$GH" api \
     -H "Accept: application/vnd.github+json" \
     "/repos/__OWNER__/__REPO__/pulls/__PR__/reviews" \
     --paginate \
-    --jq '[.[] | select(.commit_id == "'"$SHA"'")] | length' \
+    --jq '[.[] | select(.commit_id == "'"$SHA"'") | select(((.body // "") | test("\\[Hermes|\\[NanoClaw")) or (.user.login == "'"$EXPECTED"'"))] | length' \
     | awk '{s+=$1} END {print s+0}')
 
 if [ "$N" != "0" ]; then

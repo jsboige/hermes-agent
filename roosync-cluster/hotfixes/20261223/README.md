@@ -42,6 +42,7 @@ Files under `/opt/hermes`, originals and patched copies saved on the persistent 
 |---|---|---|
 | `persistence/sqlite/_holder.py` | `b289c69a3448f7e2e1e470b4740cbc9b5a35cf12cc1407b459aeee5dce5aad4f` | `09762f1780ef5370…` |
 | `tools/results.py` | `a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900` | `b52156e7bf8ae417…` |
+| `cron/github_review_guard.py` | `bec0d4a197f476853f28e88cac8b2d849749812eda01618698e131c2f905fef3` | `83db8dba71703b1d26378802109f724a86713ee109f97acd3c8fd55dc399f74f` |
 
 1. `list_meta_prefix` reads a literal prefix as a primary-key **range**
    (`key >= prefix AND key < upper`, upper = last char + 1) →
@@ -52,6 +53,18 @@ Files under `/opt/hermes`, originals and patched copies saved on the persistent 
    Archives are still reclaimed with their owning session (SessionDB delete/prune).
    *Rejected on the way:* deleting by mtime alone is wrong — retention is last-activity based, and
    a session from 2026-10-23 was still active today, so expired files can still be referenced.
+3. `cron/github_review_guard.py` — the pre-POST duplicate guard counted **any** review on the head
+   SHA, so another fleet account's review silenced the lane. Measured 2026-12-23: the lane
+   `myia-ai-01:CoursIA` reviews under the GitHub account `myia-ai-01` (a User account created
+   2026-04-17), its reviews at 20:43:58Z (#34140) and 21:06:49Z (#34171) made the bot skip both
+   PRs — 0 Hermes review in 6.2 h (last 15:31:14Z) while the review-watchdog correctly alarmed.
+   The guard now blocks only a **fleet** review: a body carrying `[Hermes` / `[NanoClaw`, or a
+   review under the lane's own login (`$EXPECTED`). This matches the lane's written rule
+   ("poster seulement si aucune review [Hermes]/[NanoClaw] sur la SHA de tete courant",
+   `roosync-cluster/prompts/hermes-pr-review.prompt.md`) — the code was stricter than the rule.
+   Verified on live data with `gh api --jq`: #34140 1 → 0 (no longer blocked), #34171 1 → 0,
+   #34045 (real Hermes reviews) still 2 → still blocked. The POST runs in its own
+   `python3 -c` process, so the patched module is picked up without restarting the gateway.
 
 ## Restart mechanics (documentation correction)
 

@@ -1162,6 +1162,7 @@ _hf_apply() {  # $1 = file name in HF_DIR, $2 = target in the image, $3 = sha256
 }
 _hf_apply _holder.py /opt/hermes/persistence/sqlite/_holder.py b289c69a3448f7e2e1e470b4740cbc9b5a35cf12cc1407b459aeee5dce5aad4f
 _hf_apply results.py /opt/hermes/tools/results.py a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900
+_hf_apply github_review_guard.py /opt/hermes/cron/github_review_guard.py bec0d4a197f476853f28e88cac8b2d849749812eda01618698e131c2f905fef3
 
 # 9. Verify everything
 echo ""
