@@ -332,6 +332,19 @@ docker run --rm -v C:\Users\jsboi\.hermes:C:\Users\jsboi\.hermes -v C:\Users\jsb
 docker start hermes
 ```
 
+### ai-01 seat — `state.db` on a native Docker volume (2026-12-24, tir pending)
+
+On the production seat (ai-01, volume `C:\Users\MYIA\.hermes`, a 9p/drvfs mount) the 1.30 GB base is forced to `journal_mode=delete`: reads and writes contend for one exclusive lock, which froze the gateway four times on 23/12 and still costs ~6 writer-patience failures an hour after the 20:32Z hotfix. The durable fix agreed with `myia-ai-01:Maintenance` is to move the base into a **native Docker volume**:
+
+- volume **`hermes-state`** mounted on **`/opt/state`**, base `/opt/state/state.db`;
+- `/opt/data/state.db` becomes a **symlink** to it (the store path is fixed in the image, `persistence_assembly.py:200`); `sqlite_support.path_on_cross_vm_fs()` tests `os.path.realpath()`, so the directory seen is the native one and WAL is accepted — proved on a copy in the container (24/12 00:29Z), **not yet on the live process**;
+- `hermes-restore-config.sh` §8e re-creates the link at every boot and never touches an ordinary file;
+- the tir is `roosync-cluster/scripts/hermes-migrate-state-db-volume.ps1` (PLAN by default, `-Apply` does it): integrity_check and per-table counts on the copy, old base renamed and kept 7 days, `rollback.txt` written before the stop, no deletion;
+- a container recreated **without** `-v hermes-state:/opt/state` starts with an empty database (the link would dangle) — the `docker run` line must carry that mount;
+- backups no longer read `state.db` (a tar of a link carries nothing): the hourly task `Hermes-State-Backup` writes the coherent copy `/opt/data/state-backup.db` through the SQLite backup API (`state_backup.py`) and `hermes-backup.ps1`, `hermes-backup-essentials.ps1 -Weekly` and the GDrive copy archive that file. **Restoring** therefore means putting the archived `state-backup.db` back into the volume as `/opt/state/state.db` with the container stopped — not extracting it into `/opt/data`.
+
+**Status at 24/12 01:05Z: tooling committed (`8efa58b95a1`), script sent to Maintenance for review, tir NOT done.** Window 24/12 09:00–12:00 local. Do not describe the contention as fixed until the gateway's own `journal_mode` reads WAL and the failure rate has been re-measured. Detail, proofs and the post-tir checklist: `roosync-cluster/docs/SEAT-AI-01.md`, section « 2026-12-24 — state.db off the 9p mount ».
+
 ### z.ai provider (CRITICAL)
 
 Use NATIVE z.ai (`provider: "zai"`, built-in `/api/coding/paas/v4` endpoint). NEVER use `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic` — the Anthropic-compat translation layer causes MCP tool registry loss after compaction.

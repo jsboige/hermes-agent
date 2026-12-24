@@ -573,3 +573,72 @@ runs at startup only, under its own lock. The cause is structural: a 1.30 GB sto
 a native/named volume"), and the store path is fixed (`persistence_assembly.py:200`:
 `<HERMES_HOME>/state.db`). Asked to `myia-ai-01:Maintenance` (DM 21:05Z, relaunched 23:33Z with the
 measurements above and a script offer); the Docker and backup gestures are theirs.
+
+## 2026-12-24 — state.db off the 9p mount: mechanism proved, tooling written, tir NOT yet done
+
+**Agreement with `myia-ai-01:Maintenance`** (user's request 23/12 ~21:40Z: « Tu peux faire le point avec
+Maintenance pour te dépanner durablement? »). Their answer (DM `ai01-maint-hermes-statedb-20261223T2132Z`,
+23/12 21:28Z) accepts the move and sets three conditions: (1) mount a **directory**, not the file (WAL creates
+`-wal`/`-shm` beside the base) — volume `hermes-state` on `/opt/state`, and if Hermes cannot change the
+path, a link `/opt/data/state.db -> /opt/state/state.db`; prove it on a copy first; (2) do **not** adapt the
+three backups — an in-container task writes an hourly coherent copy through `sqlite3.Connection.backup`,
+the backups read that file; (3) before the stop: smaller base (done, Q17), `PRAGMA integrity_check` before
+and after, identical per-table row counts. Rollback: the old `state.db` renamed and kept 7 days, the old
+`docker run` command kept in a file. Window: **24/12 09:00–12:00 local (08:00–11:00Z)**, at the seat's quiet
+minute. Roles: **the script and the tir are this lane's** (the container is this lane's); Maintenance reviews
+the script and watches Docker/memory.
+
+**Mechanism (code read in the image, `/opt/hermes/sqlite_support.py`).** `resolve_journal_mode()` returns the
+config value, default `"wal"`; `path_on_cross_vm_fs()` / `_path_on_network_fs()` test
+`os.path.dirname(os.path.realpath(path))` against `_CROSS_VM_FSTYPES` (`virtiofs`, `fuse.virtiofs`, `9p`, …)
+by longest mount-point prefix in `/proc/self/mountinfo`; `apply_wal_with_fallback()` keeps an on-disk WAL,
+refuses WAL on a cross-VM directory and returns DELETE. SQLite in the image is 3.53.1 ⇒
+`wal_reset_vulnerable = False`, so the anti-WAL-reset gate does not block. The store path is fixed
+(`persistence_assembly.py:199-200`, `<HERMES_HOME>/state.db`, no override), hence the **symlink**: `realpath`
+resolves it, so the directory tested becomes the native volume.
+
+**Proof on a copy, in the container, 24/12 00:29Z** (`.tmp/mig-test/`): `ln -s` **works** on the 9p/Windows
+mount; SQLite resolves the link (`PRAGMA database_list` returns the target path), so `-wal`/`-shm` are created
+next to the **target**, not the link; `path_on_cross_vm_fs("/opt/data/state.db")` is True today and False via
+the link; `apply_wal_with_fallback` on the linked path returns **"wal"**. Nothing here was measured on the live
+process — the post-tir measure below is the only proof that counts.
+
+**Tooling (commit `8efa58b95a1`, branch `seat/ai-01`), plan mode validated, parse-checked:**
+
+| File | Role |
+| --- | --- |
+| `scripts/hermes-migrate-state-db-volume.ps1` | the tir. PLAN by default; `-Apply` does it |
+| `scripts/state_backup.py` | coherent copy through the SQLite backup API (`mode=ro` source, `<dst>.tmp` then `os.replace`) |
+| `scripts/hermes-state-backup-hourly.ps1` | hourly organ; falls back to the ordinary file before the migration |
+| `scripts/hermes-state-backup-watchdog-task.xml` | Task Scheduler template (`__USER_SID__`) |
+| `scripts/hermes-restore-config.sh` §8e | re-creates the link at every boot; never touches an ordinary file |
+| `scripts/hermes-backup.ps1`, `hermes-backup-essentials.ps1`, `hermes-gdrive-backup-daily.ps1` | read `state-backup.db`; never archive a symlinked `state.db` |
+| `docker/docker-compose.ai-01.yml` | `hermes-state:/opt/state` on both services |
+| `scripts/register-host-watchdog.ps1` | organ `state-backup` |
+
+The tir, in order: wait for a minute with no cron run in flight (`cron/executions.db`, read-only; gives up
+after 2 400 s without killing anything) → write `rollback.txt` → `docker stop -t 120` → `docker volume create
+hermes-state` → copy the closed base, **`chown 10000:10000` and `chmod 770` on the volume DIRECTORY** (the
+gateway runs as uid 10000; without write on the directory it cannot create `-wal`/`-shm`) → sha256 source ==
+copy, `integrity_check` + per-table counts **on the copy** → `PRAGMA journal_mode=WAL` on the copy, header
+bytes 18–19 = 2 → rename the old base to `state.db.pre-migration-<stamp>` → create the link (on failure the
+old base is renamed back automatically) → deploy `restore-config.sh` (CRLF stripped) → recreate the container
+with the configuration measured on the live one (same image, 8g/8g, pids 1024, `unless-stopped`, `bridge`,
+no port, no extra host, one bind + `hermes-state:/opt/state`) → gateway log, resolved path (`readlink -f`),
+write probe as uid 10000 → `sha256.txt`, `probe-before.json`, `after.txt` in
+`C:\Users\MYIA\hermes-backups\state-db-migration-<stamp>\`. No file is deleted.
+
+**State at 01:05Z.** The script was sent for review (DM `hermes-maint-migration-script-20261224T0100Z`,
+00:59Z: rights of the volume, moment of the rename, names `hermes-state` / `/opt/state`). **No answer yet,
+tir not done.** Without their OK it is postponed to the next window. Done meanwhile: `restore-config.sh` with
+§8e deployed on the volume (01:01Z, no-op while `/opt/state/state.db` does not exist; previous copy kept as
+`restore-config.sh.pre-section8e-20261224-010131Z`; the diff against the deployed copy was §8e only); task
+`Hermes-State-Backup` registered (hourly at :17, first fire 24/12 01:17Z, dry-run then `-Apply`, no
+elevation needed).
+
+**To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
+`readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
+the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
+failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20:36Z); (4) runs
+`completed`/`failed` in `executions.db`; (5) the hourly copy's duration and the first backup archive carrying
+`state-backup.db`. If (2) is not WAL, the migration bought nothing and must not be reported as a fix.
