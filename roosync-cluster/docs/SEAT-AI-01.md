@@ -645,6 +645,20 @@ and could tear" → `src.backup(dst)`) and `hermes_cli/backup_sqlite.py::_safe_c
 carry upstream's busy deadline, so a locked source would fail the copy instead of waiting — acceptable on
 the native volume (reads do not block there), to revisit if the copy ever fails.
 
+**First fire of `Hermes-State-Backup`, measured 24/12 01:17Z → 01:37Z (still running at 01:38Z).** The
+fallback branch worked (no native base → copied `/opt/data/state.db`). Throughput on the **9p mount**:
+**114 MiB written in 3 min 51 s (≈0.5 MB/s), then 9 minutes at exactly 119 537 664 bytes with the file
+mtime frozen at 01:30:57Z while `syscw` kept growing** (two 5 s probes of `/proc/<pid>/io`, in-container,
+pid 83713: `wchan=p9_client_rpc`, `read_bytes` flat, `syscr +1 969` / `syscw +983` per 5 s ≈ 33 800 ops/min).
+Reads progress, writes do not reach the 9p file at the same pace; the destination's `-journal` file (1024 B,
+created 01:17:09Z) and the two advisory locks are visible. Consequences, both measured: the copy takes
+**~2 h for 1.33 GB** on this mount, so an hourly organ overlaps its own next tick; and its destination sits
+on the same 9p mount as the base, which is what the migration removes. This is the first **live** measure of
+the contention (a `Connection.backup` read is not a mere `PRAGMA`): the organ must run at most once per
+long window on 9p, and the copy's duration must be reported per fire, not assumed. Log:
+`roosync-cluster/logs/state-backup.log` (`[2026-12-24T01:17:06Z] base native absente : copie depuis
+/opt/data/state.db (avant migration)`), task rc `267009` = 0x41301 = "running" (not a failure).
+
 **To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
 `readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
 the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
