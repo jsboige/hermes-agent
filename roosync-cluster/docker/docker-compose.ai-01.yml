@@ -32,6 +32,12 @@ services:
     pids_limit: 1024
     volumes:
       - C:/Users/MYIA/.hermes:/opt/data
+      # 24/12 : state.db est sorti du montage 9p (contention d'ecriture mesuree :
+      # 17 echecs de patience d'ecriture en 3 h 35 le 23/12, 1 run cron tue ; la
+      # cause est le montage, pas un bug). La base vit dans un volume Docker NATIF ;
+      # /opt/data/state.db est un lien symbolique vers la cible, pose au boot par
+      # le restore script (section 8e). Sans ce volume, le bot repart sur 9p.
+      - hermes-state:/opt/state
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
@@ -52,9 +58,15 @@ services:
       - gateway
     volumes:
       - C:/Users/MYIA/.hermes:/opt/data
+      - hermes-state:/opt/state
     environment:
       - HERMES_UID=10000
       - HERMES_GID=10000
     ports:
       - "127.0.0.1:9119:9119"
     command: ["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open", "--insecure"]
+
+volumes:
+  # Base du bot hors du montage Windows (24/12). Ne pas supprimer : le conteneur
+  # recreate par-dessus perdrait les sessions.
+  hermes-state:

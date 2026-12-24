@@ -62,6 +62,19 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "WARNING: Container stop failed or not running" -ForegroundColor Yellow
 }
 try {
+    # Depuis la migration du 24/12 : la base vit dans un volume Docker NATIF
+    # (hermes-state:/opt/state) et le `state.db` du volume Windows n'est qu'un lien
+    # symbolique - un tar de lien ne porte aucun contenu. On ecrit donc une copie
+    # COHERENTE (API de sauvegarde SQLite) dans le volume AVANT de tarer, et c'est
+    # elle que les sauvegardes lisent desormais.
+    $StateVolumes = docker volume ls --format '{{.Name}}'
+    if ($StateVolumes -contains "hermes-state") {
+        $ScriptsUnix = "/" + $PSScriptRoot.Substring(0, 1).ToLower() + ($PSScriptRoot.Substring(2) -replace '\\', '/')
+        $SeatImage = docker inspect --format '{{.Config.Image}}' $ContainerName 2>$null
+        Write-Host "Writing the coherent state copy into the volume before the tar..."
+        docker run --rm --entrypoint sh -v "hermes-state:/opt/state" -v "${VolumePathUnix}:/opt/data" -v "${ScriptsUnix}:/work:ro" $SeatImage -c "python3 /work/state_backup.py --src /opt/state/state.db --dst /opt/data/state-backup.db"
+        if ($LASTEXITCODE -ne 0) { throw "Coherent state copy failed (exit $LASTEXITCODE) - the archive would carry no database" }
+    }
     Write-Host "Creating backup: $BackupFile"
     # Build shell command as single line (backticks inside -c break with PS line continuation)
     $TarCmd = "tar -czf /backups/hermes-$Timestamp.tar.gz --exclude=.npm --exclude=logs --exclude=cache --exclude='*.pyc' --exclude=sandboxes --exclude=backups --exclude='./C:' -C '${VolumePathUnix}' ."

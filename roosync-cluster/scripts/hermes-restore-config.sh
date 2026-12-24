@@ -1173,6 +1173,36 @@ _hf_apply _holder.py /opt/hermes/persistence/sqlite/_holder.py b289c69a3448f7e2e
 _hf_apply results.py /opt/hermes/tools/results.py a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900
 _hf_apply github_review_guard.py /opt/hermes/cron/github_review_guard.py bec0d4a197f476853f28e88cac8b2d849749812eda01618698e131c2f905fef3
 
+# 8e. state.db sur volume Docker NATIF (migration du 24/12, decision Maintenance 23/12 21:28Z).
+# La base vit dans le volume `hermes-state` monte sur /opt/state ; le chemin attendu par
+# Hermes (/opt/data/state.db) est un lien symbolique vers la cible native. Hermes resout le
+# lien (os.path.realpath) et voit donc un chemin NATIF : SQLite accepte WAL et le pool de
+# lecteurs `mode=ro` s'active. Sur 9p, WAL etait refuse (journal_mode=delete) => lecture et
+# ecriture sous le meme verrou exclusif : 17 echecs de patience d'ecriture en 3 h 35 le 23/12.
+# Mesures : roosync-cluster/docs/SEAT-AI-01.md ("2026-12-24 - migration state.db hors 9p").
+# Securite : un fichier ordinaire n'est JAMAIS efface (il peut porter des donnees) ; si la
+# cible native manque, on ne fabrique pas de base vide cote volume (une base neuve ferait
+# croire a une perte de sessions) -> le bot demarre sans base et le dit dans les logs.
+STATE_VOL_DIR="/opt/state"
+STATE_DB_TARGET="$STATE_VOL_DIR/state.db"
+STATE_DB_LINK="$DATA/state.db"
+if [ -f "$STATE_DB_TARGET" ]; then
+    if [ -L "$STATE_DB_LINK" ] && [ "$(readlink "$STATE_DB_LINK")" = "$STATE_DB_TARGET" ]; then
+        echo "  -> state.db : lien deja pose vers $STATE_DB_TARGET"
+    elif [ -e "$STATE_DB_LINK" ] && [ ! -L "$STATE_DB_LINK" ]; then
+        echo "  -> WARN state.db est un fichier ordinaire (pas un lien) : le volume natif n'est pas utilise"
+    else
+        rm -f "$STATE_DB_LINK" 2>/dev/null
+        if ln -s "$STATE_DB_TARGET" "$STATE_DB_LINK" 2>/dev/null; then
+            echo "  -> state.db : lien pose vers $STATE_DB_TARGET"
+        else
+            echo "  -> WARN state.db : creation du lien impossible sur ce montage"
+        fi
+    fi
+else
+    echo "  -> state.db : pas de base dans $STATE_VOL_DIR (siege sans volume natif : comportement d'avant)"
+fi
+
 # 9. Verify everything
 echo ""
 echo "=== VERIFICATION ==="

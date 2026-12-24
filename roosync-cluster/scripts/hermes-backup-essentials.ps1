@@ -4,8 +4,12 @@
 # ("on n'a pas la place pour des backups aussi grossiers").
 #
 # Daily (default): memories/, SOUL.md, skills/, config.yaml, .env*, cron/jobs.json  (~3 MB)
-# Weekly (-Weekly): + state.db gzipped (~226 MB) — conversation history, the
-#                  exact loss that motivated the mandate.
+# Weekly (-Weekly): + the state database gzipped (~226 MB) — conversation history, the
+#                  exact loss that motivated the mandate. Since the 24/12 migration the
+#                  base lives in a NATIVE Docker volume (/opt/state/state.db) and the file
+#                  archived here is `state-backup.db`, the COHERENT copy written hourly by
+#                  the SQLite backup API (Hermes-State-Backup). A `state.db` symlink is
+#                  never archived: a tar of a link carries no content.
 # Secrets INCLUDED by explicit user decision (2026-10-23: "les configs, les
 # memoires, les mdps, les dbs locales") — the destination folder lives on the
 # shared RooSync Drive; move it off the shared root if that ever changes.
@@ -20,7 +24,7 @@ $Volume = "$env:USERPROFILE\.hermes"
 $Dest = "G:\Mon Drive\Synchronisation\RooSync\hermes-backups"
 $Stamp = [DateTimeOffset]::UtcNow.ToString("yyyyMMdd-HHmm") + "Z"
 
-if (-not (Test-Path "$Volume\state.db")) { Write-Error "No volume at $Volume"; exit 1 }
+if (-not (Test-Path "$Volume\state.db") -and -not (Test-Path "$Volume\state-backup.db")) { Write-Error "No volume at $Volume"; exit 1 }
 
 # --- destination readiness (boot race, measured 2026-10-30) ---
 # The scheduled task runs with StartWhenAvailable: after a reboot it can fire
@@ -53,10 +57,25 @@ if ($LASTEXITCODE -ne 0 -or $EssLen -le 0) {
 $EssHash = (Get-FileHash $Ess -Algorithm SHA256).Hash.Substring(0, 16)
 Write-Host "[OK] essentials $Stamp -> $(Split-Path -Leaf $Ess) sha256[:16]=$EssHash"
 
-# --- weekly: state.db ---
+# --- weekly: la base (copie coherente depuis la migration du 24/12) ---
 if ($Weekly) {
+    $StateFile = $null
+    foreach ($cand in @("state-backup.db", "state.db")) {
+        $p = Join-Path $Volume $cand
+        if (Test-Path -LiteralPath $p) {
+            $it = Get-Item -LiteralPath $p
+            if ($it.LinkType) {
+                Write-Host "[SKIP] $cand est un lien symbolique vers $($it.Target) - un tar de lien ne porte aucun contenu"
+                continue
+            }
+            $StateFile = $cand
+            break
+        }
+    }
+    if (-not $StateFile) { Write-Error "no usable state database under $Volume (state-backup.db / state.db)"; exit 1 }
+    Write-Host "[OK] base a archiver : $StateFile"
     $St = Join-Path $Dest "hermes-state-$Stamp.tar.gz"
-    & tar.exe -czf $St -C $Volume state.db
+    & tar.exe -czf $St -C $Volume $StateFile
     $StLen = if (Test-Path -LiteralPath $St) { (Get-Item -LiteralPath $St).Length } else { -1 }
     if ($LASTEXITCODE -ne 0 -or $StLen -le 0) {
         if ($StLen -eq 0) { Remove-Item -LiteralPath $St -Force -ErrorAction SilentlyContinue }
