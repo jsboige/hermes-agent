@@ -658,7 +658,9 @@ Consequences, not interpretations: two `RUN-FAILED` cron runs at 02:05:26Z (pr-r
 (inbox-poll) fell in that window; one review did land at **01:40:56Z** (REST cross-check), and the tour
 watchdog shows `last_health=00:30:04Z` (T#276) with `ok=84 missing=53`. **Lesson: a polling conflict is a
 Telegram-session problem, not a disk problem** — the organ family must not attribute those runs to the
-state.db lock without reading the adapter's lines at the same minute.
+state.db lock without reading the adapter's lines at the same minute. **Both readings of this paragraph are
+wrong — 519 was a second gateway started by this lane, 31077 never stopped, and every cron run died from
+02:05Z to 08:44Z. See "CORRECTION + INCIDENT (24/12 08:30Z → 08:58Z)" at the end of this section.**
 
 **First fire of `Hermes-State-Backup`, measured 24/12 01:17Z → 01:37Z (still running at 01:38Z).** The
 fallback branch worked (no native base → copied `/opt/data/state.db`). Throughput on the **9p mount**:
@@ -698,3 +700,72 @@ the DELETE path, the realpath theory failed on the live process and the rollback
 failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20:36Z); (4) runs
 `completed`/`failed` in `executions.db`; (5) the hourly copy's duration and the first backup archive carrying
 `state-backup.db`. If (2) is not WAL, the migration bought nothing and must not be reported as a fix.
+
+**CORRECTION + INCIDENT (24/12 08:30Z → 08:58Z) — the "second axis" above was a second gateway, started by
+this lane; every cron lane of the bot was dead for 6 h 39.** The paragraph above ("separate axis … unclean
+gateway restart … Telegram plugin lost") is **wrong on two points**: pid 519 was not "the gateway after an
+unclean restart" and 31077 was not "pre-shutdown". Measured at 08:28Z: `ps` shows **31077 alive since
+23/12 20:36:43Z** (etime 12:05:33 at 08:42Z), supervised by `s6-supervise gateway-default` (555) under
+`/run/hermes-service`; 519 no longer exists. `gateway-exit-diag.log`: `gateway.start` pid 519 at
+**02:01:19Z**; `gateway.previous_unclean_exit` naming 31077 at 02:02:35Z; `asyncio.run.returned
+success=false` + `gateway.exit_nonzero` for 519 at **02:30:15Z**; no `gateway.start` after it.
+`container-boot.log`: `2026-12-24T01:59:14Z profile=default prior_state=running action=started
+prior_exit=unclean`.
+
+- **Where 519 came from (this lane's own transcript, tool call at 01:55:17Z):**
+  `docker run --rm -v "C:\Users\MYIA\.hermes:/opt/data" -v …:/probe:ro hermes-agent:sync-20261203 python3
+  /probe/watch_finish.py` — **without `--entrypoint`**. Not PID 1, the image's
+  `docker/entrypoint-dispatch.sh` runs `stage2-hook.sh` then `main-wrapper.sh "$@"`: the throwaway container
+  boots the profile machinery, `container_boot` auto-starts the default gateway (01:59:14Z) and a second
+  `hermes gateway run --replace` opens the same volume. pids 516/519 belong to that container's own pid
+  namespace (a fresh one numbers from 1; the main container's counter was at 88184, `pid_max` 99999).
+- **What it did.** The store has an epoch fence (`persistence/sqlite/authority/_runtime.py::_epoch`:
+  `SELECT epoch FROM runtime_epoch WHERE singleton=1` against the epoch the owner captured at boot;
+  `begin_runtime_epoch` bumps it at every start, and its docstring says: "a bump from a process that does not
+  own the profile leaves the live owner permanently behind the fence, and every write on that store then
+  fails with `stale_epoch` until the owner restarts (#142330)"). 519 bumped the epoch to **36** (instance
+  `449bc667…`, read on `state-backup.db`), wrote `gateway.lock` with its own pid, polled Telegram against
+  31077 (the two `telegram_polling_conflict` waves), took SIGTERM from its own s6 at 02:29:30Z and exited at
+  02:30:15Z. From 02:05Z **every cron run of 31077 died in 1–5 s**: `RuntimeStoreError: stale_epoch` —
+  **22 consecutive `failed` rows** in `executions.db` (02:05Z → 08:38Z), reports of 66–79 bytes. Telegram
+  receive kept working and **nothing reached `errors.log`** (last line 02:33:37Z): the only traces were the
+  report bodies and `executions.db`.
+- **Why it was missed at 02:38Z.** The diagnosis read `gateway.log`, `errors.log` and the adapter lines, not
+  `executions.db` nor the run reports; and `s6-svstat` reporting 31077 was taken for a stale supervisor pid.
+- **Repair.** Announced 08:41Z (`workspace-hermes-agent`, `global` + crossPost). `docker exec hermes kill
+  -TERM 31077` at 08:42:17Z: clean teardown 41 s, exit code 1 "so the service manager can revive the
+  gateway"; s6 relaunched pid **88362** at 08:44:21Z and `gateway.lock` now names 88362. Boot measured:
+  "Starting Hermes Gateway" 08:46:23Z; **"No adapter available for telegram"** at 08:46:25Z ("Gateway will
+  continue for cron job execution; platforms whose plugin may still register are queued for background
+  retry"); Telegram connected 08:48:23Z, polling healthy **08:48:33Z**. Cut: 6 min 16 s. **Proof:
+  `hermes-ping-intercom-ai01` `completed`, 08:55:23Z → 08:56:34Z, `delivered`** — the first completed run
+  since 02:05Z.
+- **Rules.** (1) Any `docker run` of the seat image with the live volume **must carry `--entrypoint`** (the
+  committed scripts do: `hermes-migrate-state-db-volume.ps1`, `hermes-backup.ps1`; ad-hoc probes are the
+  risk). (2) A run report under 100 bytes is a dead run: read `executions.db` (`status`, `error`) and the
+  report bodies at every surveillance fire — `status=failed` was visible from 02:05Z and nobody looked.
+  (3) Two gateways on one store = epoch fence: the symptom is cron dying in 1–2 s with `stale_epoch`, and
+  the fix is restarting the owner — not the disk, not Telegram. (4) `ps -eo args` in the container prints
+  the MCP bearer tokens of the `mcp-remote` children: never print `args` unmasked (done once at 08:28Z; the
+  value was copied nowhere and rotation is the owner's call).
+
+**Instrument notes for the migration (measured 08:55Z → 09:10Z).** (a) `root` in the container cannot
+readlink another uid's `/proc/<pid>/fd` (no `CAP_SYS_PTRACE`): the fd probe returns empty as root and works
+as `--user 10000:10000` — before the tir it reads `pid 88362 → 2 × /opt/data/state.db`, no `-wal`.
+(b) The cross-VM WARNING at each boot lists **six** stores, not one: `state.db`, `shared-state.db
+(hosted_rooms)`, `cron/executions.db`, `cron/deliveries.db`, `cron/notepad.db`, `kanban.db (kanban.db)`.
+Migrating `state.db` leaves five in DELETE on 9p; the failure rate measured after the tir decides whether
+they need the same move (phase 2, to propose — not in the agreed scope). (c) Boot timing on this seat: ~6 min
+from `docker run` to `gateway.start` (cont-init on 9p), ~2 min to "Starting Hermes Gateway", ~1 min to the
+cron scheduler, Telegram possibly later by background retry — hence `GatewayWaitSeconds` = 900 and a gateway
+declared up only on "Cron scheduler will tick" written after the stop.
+
+**Script hardened (24/12 09:10Z).** The link is created only if the path is free (`test ! -e && test ! -L &&
+ln -s`; no `rm` on the base's path). A failed step after the stop never leaves the bot stopped (`docker
+start`, or `Restore-OldLayout`: old base back, link removed as a link, container relaunched without the
+volume). The WAL verdict needs the resolved path, no cross-VM WARNING for `state.db` with at least one other
+label as positive control, the owner holding `state.db-wal`, and the owner alive 30 s later — otherwise it
+prints "NON PROUVE" and nothing is called fixed. `executions.db` unreadable = no tir. Proof: parse 0 error
+under pwsh 7.6.11 and Windows PowerShell 5.1; PLAN run 09:04Z (0 run in flight, 741 Gio free on C:); the
+probes replayed read-only against the live container (`.tmp/test-migration-probes.ps1`, functions and the fd
+command extracted from the script by AST).

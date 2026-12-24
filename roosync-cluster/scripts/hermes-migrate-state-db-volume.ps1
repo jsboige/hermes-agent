@@ -26,6 +26,18 @@
 # REVERT : l'ancienne base est renommee (7 jours), l'ancienne commande de lancement est
 # ecrite dans `rollback.txt` a cote des preuves. Aucun fichier n'est supprime.
 #
+# Durci le 24/12 apres l'incident stale_epoch (mesure) :
+#   - tout conteneur auxiliaire porte `--entrypoint` : SANS lui, l'entrypoint de l'image
+#     demarre une PASSERELLE sur le volume vivant ; elle prend la fence d'epoch du store
+#     (runtime_epoch) et la passerelle principale se retrouve a ne plus pouvoir ecrire :
+#     tous ses runs cron meurent en 1-2 s (`RuntimeStoreError: stale_epoch`) ;
+#   - le lien n'est pose que si l'emplacement est libre (aucun `rm` sur le chemin de la base) ;
+#   - la passerelle n'est declaree demarree que sur des lignes ecrites APRES l'arret ;
+#   - le WAL est prouve par ce que le PROCESSUS passerelle tient ouvert (state.db-wal) et
+#     par l'absence de l'avertissement cross-VM pour state.db, les autres bases servant
+#     de temoin ;
+#   - un echec apres l'arret ne laisse jamais le bot arrete (relance ou retour arriere).
+#
 # Usage :
 #   .\hermes-migrate-state-db-volume.ps1            # plan, rien n'est arrete
 #   .\hermes-migrate-state-db-volume.ps1 -Apply    # le geste
@@ -36,7 +48,7 @@ param(
     [string]$StateMount = "/opt/state",
     [string]$DataMount = "/opt/data",
     [int]$QuietWaitSeconds = 2400,
-    [int]$GatewayWaitSeconds = 600
+    [int]$GatewayWaitSeconds = 900
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,6 +71,35 @@ function Get-RunningRuns {
     return [int]$out
 }
 
+# --- ecriture sans BOM (un script python lu par python3, un shell lu par bash) -----------
+function Write-Utf8NoBom {
+    param([string]$Path, [string]$Text)
+    [System.IO.File]::WriteAllText($Path, $Text, [System.Text.UTF8Encoding]::new($false))
+}
+
+# --- lignes ecrites dans un journal DEPUIS un offset ----------------------------------
+# Une ligne "Gateway running" d'un boot anterieur ne prouve rien : on ne compte que
+# les octets ecrits apres l'arret du conteneur.
+function Get-NewLogText {
+    param([string]$Path, [long]$Offset)
+    if (-not (Test-Path $Path)) { return "" }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        if ($fs.Length -lt $Offset) { $fs.Seek(0, [System.IO.SeekOrigin]::Begin) | Out-Null }
+        else { $fs.Seek($Offset, [System.IO.SeekOrigin]::Begin) | Out-Null }
+        $len = $fs.Length - $fs.Position
+        if ($len -le 0) { return "" }
+        $buf = New-Object byte[] $len
+        $read = 0
+        while ($read -lt $len) {
+            $n = $fs.Read($buf, $read, $len - $read)
+            if ($n -le 0) { break }
+            $read += $n
+        }
+        return [System.Text.Encoding]::UTF8.GetString($buf, 0, $read)
+    } finally { $fs.Dispose() }
+}
+
 Write-Host "=== migration state.db -> volume Docker natif ==="
 Write-Host ("  conteneur : $ContainerName (image $Image)")
 Write-Host ("  volume   : $StateVolume -> $StateMount")
@@ -73,6 +114,13 @@ if (-not (Test-Path $Live)) { throw "state.db absent du volume : $Live" }
 $Item = Get-Item $Live
 Say "state.db actuel : $(if ($Item.LinkType) { "LIEN ($($Item.LinkType))" } else { 'fichier ordinaire' }), $($Item.Length) octets"
 if ($Item.LinkType) { throw "state.db est deja un lien : migration deja faite (verifier avant de re-tirer)." }
+# Windows peut ne pas voir un lien pose depuis le conteneur : on demande aussi au conteneur.
+$ctnRunning = "$(docker inspect --format '{{.State.Running}}' $ContainerName 2>$null)".Trim()
+if ($ctnRunning -eq "true") {
+    $inCtn = (docker exec $ContainerName sh -c "test -L '$DataMount/state.db' && echo link || echo file" 2>$null | Out-String).Trim()
+    Say "state.db vu du conteneur : $inCtn"
+    if ($inCtn -eq "link") { throw "state.db est deja un lien (vu du conteneur) : migration deja faite (verifier avant de re-tirer)." }
+}
 $volExists = (docker volume ls --format '{{.Name}}') -contains $StateVolume
 Say "volume $StateVolume : $(if ($volExists) { 'existe deja' } else { 'a creer' })"
 Say "runs cron en vol au controle : $(Get-RunningRuns)"
@@ -97,14 +145,27 @@ if (-not $Apply) {
 # --- 1. Fenetre sans run en vol ----------------------------------------------------------
 Step "attente d'un moment sans run cron en vol"
 $deadline = (Get-Date).AddSeconds($QuietWaitSeconds)
-$running = Get-RunningRuns
-while ($running -gt 0 -and (Get-Date) -lt $deadline) {
-    Write-Host ("    runs en vol : $running - attente")
-    Start-Sleep -Seconds 30
+$quiet = 0
+while ((Get-Date) -lt $deadline) {
     $running = Get-RunningRuns
+    if ($running -lt 0) {
+        # Sonde incapable de mesurer -> je ne tire pas (regle degrade-escalation :
+        # pas de contournement quand l'instrument ne sait pas repondre).
+        Write-Host "    executions.db illisible - nouvel essai dans 30 s (je ne tire pas sans savoir si un run est en vol)"
+        $quiet = 0
+    } elseif ($running -gt 0) {
+        Write-Host ("    runs en vol : $running - attente")
+        $quiet = 0
+    } else {
+        $quiet++
+        if ($quiet -ge 2) { break }
+        Start-Sleep -Seconds 5
+        continue
+    }
+    Start-Sleep -Seconds 30
 }
-if ($running -gt 0) { throw "Des runs cron restent en vol apres $QuietWaitSeconds s : migration reportee (aucun run tue)." }
-Say "aucun run en vol"
+if ($quiet -lt 2) { throw "Aucun moment sans run en vol mesure (ou executions.db illisible) apres $QuietWaitSeconds s : migration reportee (aucun run tue)." }
+Say "aucun run en vol (deux lectures a 5 s d'intervalle)"
 
 # --- 2. Arret du conteneur + dossier de preuves ------------------------------------------
 New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
@@ -115,8 +176,31 @@ $rollback = @"
 # 3) relancer SANS le volume :
 docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 -v ${VolumePath}:${DataMount} $Image gateway run
 "@
-Set-Content -Path (Join-Path $Evidence "rollback.txt") -Value $rollback -Encoding utf8
+Write-Utf8NoBom -Path (Join-Path $Evidence "rollback.txt") -Text $rollback
 Say "rollback ecrit : $(Join-Path $Evidence 'rollback.txt')"
+
+# Offsets des journaux : seules les lignes ecrites APRES l'arret comptent.
+$gwLog = Join-Path $VolumePath "logs\gateway.log"
+$errLog = Join-Path $VolumePath "logs\errors.log"
+$gwOffset = 0; $errOffset = 0
+if (Test-Path $gwLog) { $gwOffset = (Get-Item $gwLog).Length }
+if (Test-Path $errLog) { $errOffset = (Get-Item $errLog).Length }
+
+# Retour a l'etat d'avant, en cas d'echec APRES l'arret : ancienne base remise en
+# place, lien retire (un lien symbolique seulement, jamais un fichier), conteneur
+# relance SANS le volume. Sans cela, un echec laisse le bot arrete.
+function Restore-OldLayout {
+    Write-Host "  RETOUR A L'ETAT D'AVANT : ancienne base remise en place, conteneur sans le volume"
+    docker rm -f $ContainerName 2>$null | Out-Null
+    docker run --rm --entrypoint sh -v "${VolumePath}:${DataMount}" $Image -c "test -L '$DataMount/state.db' && rm '$DataMount/state.db'" 2>$null | Out-Null
+    if ($Old -and (Test-Path -LiteralPath $Old)) { Move-Item -LiteralPath $Old -Destination $Live -Force }
+    $prevRestore = Join-Path $VolumePath "restore-config.sh.pre-migration-$Stamp"
+    if (Test-Path -LiteralPath $prevRestore) { Copy-Item -LiteralPath $prevRestore -Destination (Join-Path $VolumePath "restore-config.sh") -Force }
+    docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
+        -v "${VolumePath}:${DataMount}" $Image gateway run | Out-Null
+    Say ("conteneur relance sans le volume (code " + $LASTEXITCODE + ")")
+}
+$Old = $null
 
 Step "arret du conteneur (SIGTERM, drainage)"
 docker stop -t 120 $ContainerName | Out-Null
@@ -133,7 +217,11 @@ Step "copie de state.db vers $StateMount (source fermee = copie coherente)"
 # writable par lui, sinon la creation de state.db-wal / -shm echoue et la base s'ouvre mal.
 $copyCmd = "cp '$DataMount/state.db' '$StateMount/state.db' && chown 10000:10000 '$StateMount' && chmod 770 '$StateMount' && chown 10000:10000 '$StateMount/state.db' && chmod 660 '$StateMount/state.db' && ls -la '$StateMount'"
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" $Image -c $copyCmd
-if ($LASTEXITCODE -ne 0) { throw "La copie a echoue : l'ancienne base est intacte, relance le conteneur." }
+if ($LASTEXITCODE -ne 0) {
+    # Le conteneur est arrete depuis l'etape 2 : on ne laisse pas le bot arrete.
+    docker start $ContainerName | Out-Null
+    throw "La copie a echoue : l'ancienne base est intacte, conteneur relance."
+}
 Say "copie faite"
 
 # --- 4. Preuves sur la copie --------------------------------------------------------------
@@ -142,8 +230,11 @@ $srcHash = (Get-FileHash -Algorithm SHA256 -Path $Live).Hash.ToLower()
 $copyHash = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c "sha256sum '$StateMount/state.db' | cut -d' ' -f1").Trim()
 Say "sha256 source : $srcHash"
 Say "sha256 copie  : $copyHash"
-if ($srcHash -ne $copyHash) { throw "Les empreintes different : la copie n'est pas fidele. L'ancienne base est intacte." }
-Set-Content -Path (Join-Path $Evidence "sha256.txt") -Value "source $srcHash`ncopy   $copyHash" -Encoding utf8
+if ($srcHash -ne $copyHash) {
+    docker start $ContainerName | Out-Null
+    throw "Les empreintes different : la copie n'est pas fidele. L'ancienne base est intacte, conteneur relance."
+}
+Write-Utf8NoBom -Path (Join-Path $Evidence "sha256.txt") -Text "source $srcHash`ncopy   $copyHash`n"
 
 $probePy = @'
 import json, sqlite3, sys
@@ -161,12 +252,18 @@ mode = c.execute("PRAGMA journal_mode").fetchone()[0]
 print(json.dumps({"integrity": ic, "journal_mode": mode, "counts": counts}, sort_keys=True))
 '@
 $probeFile = Join-Path $Evidence "probe.py"
-Set-Content -Path $probeFile -Value $probePy -Encoding utf8
+Write-Utf8NoBom -Path $probeFile -Text $probePy
 $probeOut = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${Evidence}:/work" $Image -c "python3 /work/probe.py '$StateMount/state.db'")
-if (-not $probeOut) { throw "La sonde sur la copie n'a rien rendu : migration interrompue (l'ancienne base est intacte)." }
+if (-not $probeOut) {
+    docker start $ContainerName | Out-Null
+    throw "La sonde sur la copie n'a rien rendu : migration interrompue, conteneur relance (l'ancienne base est intacte)."
+}
 Say "sonde : $probeOut"
-Set-Content -Path (Join-Path $Evidence "probe-before.json") -Value $probeOut -Encoding utf8
-if ($probeOut -notmatch '"integrity":\s*\[\s*"ok"') { throw "integrity_check sur la copie : $probeOut" }
+Write-Utf8NoBom -Path (Join-Path $Evidence "probe-before.json") -Text $probeOut
+if ($probeOut -notmatch '"integrity":\s*\[\s*"ok"') {
+    docker start $ContainerName | Out-Null
+    throw "integrity_check sur la copie : $probeOut"
+}
 
 # --- 5. Passage en WAL (hors ligne) ------------------------------------------------------
 Step "conversion WAL de la copie (hors ligne)"
@@ -178,9 +275,12 @@ print("mode", c.execute("PRAGMA journal_mode=WAL").fetchone()[0])
 c.close()
 '@
 $walFile = Join-Path $Evidence "wal.py"
-Set-Content -Path $walFile -Value $walPy -Encoding utf8
+Write-Utf8NoBom -Path $walFile -Text $walPy
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${Evidence}:/work" $Image -c "python3 /work/wal.py '$StateMount/state.db'"
-if ($LASTEXITCODE -ne 0) { throw "La conversion WAL a echoue." }
+if ($LASTEXITCODE -ne 0) {
+    docker start $ContainerName | Out-Null
+    throw "La conversion WAL a echoue : conteneur relance (l'ancienne base est intacte)."
+}
 $hdr = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c "head -c 20 '$StateMount/state.db' | od -An -tu1 | tr -s ' '").Trim()
 Say "en-tete de la copie (octets 18-19 = 2 => WAL) : $hdr"
 
@@ -189,11 +289,13 @@ Step "renommage de l'ancienne base (conservee 7 jours) + pose du lien"
 $Old = Join-Path $VolumePath "state.db.pre-migration-$Stamp"
 Move-Item -LiteralPath $Live -Destination $Old
 Say "ancienne base : $Old"
-$linkCmd = "rm -f '$DataMount/state.db' ; ln -s '$StateMount/state.db' '$DataMount/state.db' ; ls -la '$DataMount/state.db'"
+# Aucune suppression ici : le lien n'est pose QUE si rien n'existe a cet emplacement
+# (ni fichier, ni lien, meme pendant). Un emplacement occupe = echec = retour arriere.
+$linkCmd = "test ! -e '$DataMount/state.db' && test ! -L '$DataMount/state.db' && ln -s '$StateMount/state.db' '$DataMount/state.db' && ls -la '$DataMount/state.db'"
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" $Image -c $linkCmd
 if ($LASTEXITCODE -ne 0) {
-    Move-Item -LiteralPath $Old -Destination $Live -Force
-    throw "Le lien n'a pas ete pose : l'ancienne base a ete restauree (etat d'avant)."
+    Restore-OldLayout
+    throw "Le lien n'a pas ete pose : retour a l'etat d'avant (ancienne base remise en place, conteneur relance sans le volume)."
 }
 Say "lien pose : $DataMount/state.db -> $StateMount/state.db"
 
@@ -226,29 +328,78 @@ Step "recreation du conteneur avec le volume en plus"
 docker rm $ContainerName | Out-Null
 docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
     -v "${VolumePath}:${DataMount}" -v "${StateVolume}:${StateMount}" $Image gateway run | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "Le conteneur n'a pas demarre : rollback (cf. rollback.txt)." }
+if ($LASTEXITCODE -ne 0) {
+    Restore-OldLayout
+    throw "Le conteneur n'a pas demarre avec le volume : retour a l'etat d'avant (conteneur relance sans le volume)."
+}
 Say "conteneur demarre"
 
 # --- 8. Verifications -------------------------------------------------------------------
-Step "attente de la passerelle"
-$gwLog = Join-Path $VolumePath "logs\gateway.log"
+# Seules les lignes ecrites APRES l'arret comptent : une ligne "Starting Hermes Gateway"
+# d'un boot anterieur ne prouve rien. Temps mesure sur ce siege (24/12) : 6 min du
+# `docker run` au `gateway.start` (cont-init sur 9p), puis ~2 min jusqu'a "Starting
+# Hermes Gateway", puis ~1 min jusqu'au cron ; Telegram peut arriver par reprise en
+# arriere-plan (08:46:25Z -> 08:48:33Z).
+Step "attente de la passerelle (lignes ecrites apres le redemarrage)"
 $deadline = (Get-Date).AddSeconds($GatewayWaitSeconds)
-$up = $false
+$up = $false; $telegram = $false
 while ((Get-Date) -lt $deadline) {
-    if (Test-Path $gwLog) {
-        $hit = Select-String -Path $gwLog -Pattern "Gateway running with|telegram connected" | Select-Object -Last 1
-        if ($hit) { $up = $true; break }
-    }
+    $newGw = Get-NewLogText -Path $gwLog -Offset $gwOffset
+    if ($newGw -match "Cron scheduler will tick") { $up = $true }
+    if ($newGw -match "Telegram polling confirmed healthy") { $telegram = $true }
+    if ($up -and $telegram) { break }
     Start-Sleep -Seconds 15
 }
-Say ("passerelle : " + $(if ($up) { "connectee" } else { "PAS DE SIGNE DANS $GatewayWaitSeconds s" }))
+if (-not $up) {
+    Restore-OldLayout
+    throw "La passerelle n'a pas atteint son ordonnanceur cron en $GatewayWaitSeconds s : retour a l'etat d'avant. Lire gateway.log, errors.log, gateway-exit-diag.log."
+}
+Say ("passerelle : ordonnanceur cron atteint" + $(if ($telegram) { ", Telegram sain" } else { " ; Telegram PAS encore confirme (reprise en arriere-plan)" }))
+
+# Stabilite : le processus declare proprietaire (gateway.lock) est vivant 30 s plus tard.
+Start-Sleep -Seconds 30
+$lockPid = $null
+$lockText = Get-NewLogText -Path (Join-Path $VolumePath "gateway.lock") -Offset 0
+if ($lockText -match '"pid":\s*(\d+)') { $lockPid = $Matches[1] }
+$ownerAlive = $false
+if ($lockPid) {
+    docker exec $ContainerName test -e "/proc/$lockPid" 2>$null | Out-Null
+    $ownerAlive = ($LASTEXITCODE -eq 0)
+}
+Say "proprietaire declare (gateway.lock) : pid $lockPid, vivant : $ownerAlive"
+
 $mode2 = (docker exec $ContainerName sh -c "head -c 20 '$DataMount/state.db' | od -An -tu1 | tr -s ' '").Trim()
-Say "en-tete de la base cote conteneur : $mode2"
+Say "en-tete de la base vue du conteneur (octets 18-19 = 2 => WAL) : $mode2"
 $resolved = (docker exec $ContainerName sh -c "readlink -f '$DataMount/state.db'").Trim()
 Say "chemin resolu par le conteneur : $resolved"
 $writeOk = (docker exec --user 10000:10000 $ContainerName sh -c "touch '$StateMount/.writeprobe' && rm -f '$StateMount/.writeprobe' && echo OK").Trim()
 Say "ecriture du dossier $StateMount en uid 10000 : $writeOk"
-Set-Content -Path (Join-Path $Evidence "after.txt") -Value @(
+
+# Preuve 1 - ce que LE PROCESSUS passerelle tient ouvert : en WAL il tient state.db-wal
+# (et -shm) ; en DELETE il n'y a pas de -wal (mesure avant, 24/12 : 2 x /opt/data/state.db).
+# Sous l'uid 10000, le sien : sans CAP_SYS_PTRACE, root voit les descripteurs mais pas
+# leur cible (mesure : sortie vide en root).
+$fdScript = 'for p in /proc/[0-9]*; do if ls -l $p/fd 2>/dev/null | grep -q state.db; then echo pid $(basename $p); ls -l $p/fd 2>/dev/null | grep state.db | awk ''{print $NF}'' | sort | uniq -c; fi; done'
+$fdOut = (docker exec --user 10000:10000 $ContainerName sh -c $fdScript | Out-String).Trim()
+Say "fichiers de la base tenus ouverts par les processus :"
+Write-Host $fdOut
+$walFiles = (docker exec $ContainerName sh -c "ls -la '$StateMount' | grep state.db").Trim()
+Say "dossier $StateMount :"
+Write-Host $walFiles
+
+# Preuve 2 - l'avertissement que la passerelle ecrit a chaque ouverture d'une base sur
+# un montage cross-VM (sqlite_support, mesure le 24/12 a 08:45Z). Apres migration il doit
+# disparaitre pour state.db et RESTER pour les bases non migrees (temoin positif).
+$newErr = Get-NewLogText -Path $errLog -Offset $errOffset
+$rx = '(?m)^\S+ \S+ WARNING hermes_state: (?<label>[^:]+): database directory is on a cross-VM filesystem'
+$labels = @([regex]::Matches($newErr, $rx) | ForEach-Object { $_.Groups['label'].Value } | Sort-Object -Unique)
+$stateWarned = $labels -contains "state.db"
+Say ("avertissements cross-VM du nouveau boot : " + $(if ($labels.Count) { $labels -join " | " } else { "(aucun)" }))
+$walHeld = $fdOut -match 'state\.db-wal'
+$walSeen = ($resolved -eq "$StateMount/state.db") -and (-not $stateWarned) -and $labels.Count -gt 0 -and $walHeld -and $ownerAlive
+
+$verdict = if ($walSeen) { "WAL VU PAR LA PASSERELLE" } else { "NON PROUVE (le bot tourne ; ne pas presenter la contention comme reparee)" }
+Write-Utf8NoBom -Path (Join-Path $Evidence "after.txt") -Text (@(
     "timestamp=$Stamp"
     "container=$ContainerName"
     "image=$Image"
@@ -256,12 +407,29 @@ Set-Content -Path (Join-Path $Evidence "after.txt") -Value @(
     "link=$DataMount/state.db -> $StateMount/state.db"
     "resolved=$resolved"
     "old_base=$Old"
-    "gateway_connected=$up"
+    "gateway_scheduler_up=$up"
+    "telegram_healthy=$telegram"
+    "owner_pid=$lockPid"
+    "owner_alive=$ownerAlive"
     "header=$mode2"
     "write_probe_uid10000=$writeOk"
-) -Encoding utf8
+    "cross_vm_warned_labels=$($labels -join ',')"
+    "state_db_cross_vm_warned=$stateWarned"
+    "gateway_holds_wal=$walHeld"
+    "verdict=$verdict"
+) -join "`n")
 
 Write-Host ""
-Write-Host "=== migration terminee : preuves dans $Evidence ==="
+Write-Host "=== VERDICT : $verdict ==="
+Write-Host "  preuves   : $Evidence"
+Write-Host "  base ouverte par les processus :"
+Write-Host $fdOut
+Write-Host "  dossier du volume :"
+Write-Host $walFiles
+Write-Host "  avertissements cross-VM du nouveau boot : $(if ($labels.Count) { $labels -join ', ' } else { '(aucun)' })"
 Write-Host "  ancienne base conservee : $Old (7 jours)"
-Write-Host "  revert                 : $(Join-Path $Evidence 'rollback.txt')"
+Write-Host "  retour arriere manuel : $(Join-Path $Evidence 'rollback.txt')"
+if (-not $walSeen) {
+    Write-Host "  WAL NON PROUVE : le bot tourne sur le volume natif mais rien n'etablit qu'il y utilise WAL."
+    Write-Host "  Decision a l'operateur dans le meme tour : garder, ou retour arriere (rollback.txt)."
+}
