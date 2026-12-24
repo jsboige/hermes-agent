@@ -687,6 +687,11 @@ Lesson for every future probe here: **a frozen `size` between samples is not a s
 `st_blocks` and `/proc/<pid>/io` `rchar`/`wchar` before writing "stalled" into a runbook; and the
 `hrtimer_nanosleep` observed earlier was the `sleep=0.05` of the backup API (a busy retry), not a kernel hang.
 
+**Copies completed (02:36:37Z, 03:17:01Z).** First copy: **1 332 097 024 bytes in 1 161.1 s (19 min 21 s,
+~1.15 MB/s)** from the 9p base in `journal_mode=delete`; second copy finished and the task returned **rc 0**.
+Both log lines (`[state-backup] … octets en Ns`) are the per-fire measure to read. On the native volume this
+copy should drop by an order of magnitude — to re-measure after the tir, not assumed.
+
 **To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
 `readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
 the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
