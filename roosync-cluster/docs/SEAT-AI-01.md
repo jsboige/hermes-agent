@@ -659,6 +659,19 @@ long window on 9p, and the copy's duration must be reported per fire, not assume
 `roosync-cluster/logs/state-backup.log` (`[2026-12-24T01:17:06Z] base native absente : copie depuis
 /opt/data/state.db (avant migration)`), task rc `267009` = 0x41301 = "running" (not a failure).
 
+**Correction of the paragraph above (01:47Z, measured — the "9 min stall" reading was wrong).** `mtime` was
+misread: it is updated on every sample (`1798076395` → `1798076455` → …), not frozen at 01:30:57Z; only the
+**size** is. And the size does move in **jumps**: 114 MiB until 01:40:55Z, then 173 MiB, 182 MiB, then
+212.5 MiB at 01:45:56Z, **256 MiB at 01:46:26Z** (source: 1 331 822 592 bytes). The process's own counters
+(`rchar` 3 190 398/s, `wchar` 1 594 572/s, ≈1.6 MB/s written) are consistent with a **stalled-then-burst**
+write pattern on the 9p mount, not with a dead copy: ~1.6 MB/s sustained, page-cache coalescing making the
+visible size jump every ~3 min. The first 16 bytes are still zero (SQLite writes the header last), so the
+snapshot is not yet closed. Corrected duration estimate: **~15–20 min for 1.33 GB**, not 2 h. The right
+measure to log per fire is the helper's own final line (`[state-backup] … octets en Ns`), not a sampled size.
+Lesson for every future probe here: **a frozen `size` between samples is not a stall** — read `mtime`,
+`st_blocks` and `/proc/<pid>/io` `rchar`/`wchar` before writing "stalled" into a runbook; and the
+`hrtimer_nanosleep` observed earlier was the `sleep=0.05` of the backup API (a busy retry), not a kernel hang.
+
 **To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
 `readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
 the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
