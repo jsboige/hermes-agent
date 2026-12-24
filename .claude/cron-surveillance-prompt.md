@@ -601,7 +601,7 @@ Poster sur `workspace-hermes-agent`, une seule ligne, avant le `[STATUS 12h]` :
   n'est pas encore parti (feu 11:53Z < tour 12:13Z), c'est le précédent qui est cité.
 - **reviews** = identifiants d'avis **distincts** cités comme postés dans les rapports
   `C:\Users\MYIA\.hermes\cron\output\hermes-pr-review-ai01\` de la fenêtre
-  (`\b63[0-9]{8}\b`, dédoublonnés ; **exclure** un id cité comme review préexistante — p. ex. une
+  (`\b6[3-9][0-9]{8}\b`, dédoublonnés ; **exclure** un id cité comme review préexistante — p. ex. une
   `CHANGES_REQUESTED` d'une tête antérieure reprise par le run). C'est une borne **par le bas** : un
   avis posté sans id dans son rapport n'est pas compté — le dire si le doute existe.
 - **delivered / failed** = compteurs de livraison Telegram du jour UTC, marqueurs mesurés
