@@ -636,6 +636,15 @@ tir not done.** Without their OK it is postponed to the next window. Done meanwh
 `Hermes-State-Backup` registered (hourly at :17, first fire 24/12 01:17Z, dry-run then `-Apply`, no
 elevation needed).
 
+**Upstream precedent for the coherent copy** (semantic bookend, 24/12 01:15Z — the index corpus is
+writer-less, i.e. frozen: freshness not guaranteed): upstream ships the same idiom twice —
+`hermes_cli/kanban_transfer.py::_snapshot_db` ("a file copy would miss pages still in the `-wal` sidecar
+and could tear" → `src.backup(dst)`) and `hermes_cli/backup_sqlite.py::_safe_copy_db` (WAL-safe snapshot,
+`timeout=0.0` so the progress callback owns the locked-source deadline, `O_NOFOLLOW`, destination created
+0600). `state_backup.py` follows that idiom (read-only source + `backup()` + `os.replace`); it does **not**
+carry upstream's busy deadline, so a locked source would fail the copy instead of waiting — acceptable on
+the native volume (reads do not block there), to revisit if the copy ever fails.
+
 **To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
 `readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
 the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
