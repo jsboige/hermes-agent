@@ -645,6 +645,21 @@ and could tear" → `src.backup(dst)`) and `hermes_cli/backup_sqlite.py::_safe_c
 carry upstream's busy deadline, so a locked source would fail the copy instead of waiting — acceptable on
 the native volume (reads do not block there), to revisit if the copy ever fails.
 
+**Second axis, discovered while the copy ran (24/12 02:01Z–02:33Z, measured — NOT the state.db lock).** At
+02:01:19Z the gateway process restarted **uncleanly** (`gateway-exit-diag.log`: `gateway.previous_unclean_exit`
+for pid 31077, `suspected_oom=False`, last heartbeat 02:02:25Z; no liveness `exit 75`, no SIGTERM at that time
+— cause **not identified**). The new process **lost the Telegram plugin at boot**: `Failed to load plugin
+'telegram-platform': load timed out after 10s` (02:01:29Z), `No adapter available for telegram` (02:03:12Z).
+The adapter then retried in the background while the *previous* Telegram session was still held by Telegram's
+servers → two `Fatal telegram adapter error (telegram_polling_conflict)` waves (02:14:40Z, 02:23:35Z, 5
+retries each, 200 s). A SIGTERM arrived at 02:29:30Z (`parent_pid=516` = s6-supervise; the pid 519 process
+exited code 1) and Telegram was **confirmed healthy at 02:33:48Z** (`getUpdates progressing`, generation 1).
+Consequences, not interpretations: two `RUN-FAILED` cron runs at 02:05:26Z (pr-review) and 02:08:24Z
+(inbox-poll) fell in that window; one review did land at **01:40:56Z** (REST cross-check), and the tour
+watchdog shows `last_health=00:30:04Z` (T#276) with `ok=84 missing=53`. **Lesson: a polling conflict is a
+Telegram-session problem, not a disk problem** — the organ family must not attribute those runs to the
+state.db lock without reading the adapter's lines at the same minute.
+
 **First fire of `Hermes-State-Backup`, measured 24/12 01:17Z → 01:37Z (still running at 01:38Z).** The
 fallback branch worked (no native base → copied `/opt/data/state.db`). Throughput on the **9p mount**:
 **114 MiB written in 3 min 51 s (≈0.5 MB/s), then 9 minutes at exactly 119 537 664 bytes with the file
