@@ -704,7 +704,7 @@ failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20
 ## 2026-12-25 — hourly coherent copy: three defects measured on 9p, organ hardened (tir still not done)
 
 **Copy durations measured on 24/12 (base still on the 9p mount, `roosync-cluster/logs/state-backup.log`).** The
-helper's own final line, per fire: 1 161 s (01:17Z), then 2 828 s (12:17Z), 2 445 s (13:17Z), 2 051 s (14:17Z),
+helper's own final line, on seven of the day's fires (not the whole series): 1 161 s (01:17Z), then 2 828 s (12:17Z), 2 445 s (13:17Z), 2 051 s (14:17Z),
 **22 629 s = 6 h 17 min (15:17Z → 21:34:16Z)**, 2 823 s (22:17Z), 2 389 s (23:17Z), for an unchanged 1.35 GB
 source. The same organ, the same bytes: 19 min to 6 h 17. The spread is the contention — a `Connection.backup`
 read on a `journal_mode=delete` base over 9p passes under the same lock as the writer.
