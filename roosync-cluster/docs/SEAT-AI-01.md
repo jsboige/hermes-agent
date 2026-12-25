@@ -701,6 +701,44 @@ failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20
 `completed`/`failed` in `executions.db`; (5) the hourly copy's duration and the first backup archive carrying
 `state-backup.db`. If (2) is not WAL, the migration bought nothing and must not be reported as a fix.
 
+## 2026-12-25 — hourly coherent copy: three defects measured on 9p, organ hardened (tir still not done)
+
+**Copy durations measured on 24/12 (base still on the 9p mount, `roosync-cluster/logs/state-backup.log`).** The
+helper's own final line, per fire: 1 161 s (01:17Z), then 2 828 s (12:17Z), 2 445 s (13:17Z), 2 051 s (14:17Z),
+**22 629 s = 6 h 17 min (15:17Z → 21:34:16Z)**, 2 823 s (22:17Z), 2 389 s (23:17Z), for an unchanged 1.35 GB
+source. The same organ, the same bytes: 19 min to 6 h 17. The spread is the contention — a `Connection.backup`
+read on a `journal_mode=delete` base over 9p passes under the same lock as the writer.
+
+**Defect 1 — no mutual exclusion.** From 16:17Z to 21:17Z the log carries a start line per hour and no `OK` /
+`ERREUR` line: the task's `ExecutionTimeLimit` (`PT45M`) had stopped the tracked instance, so despite
+`MultipleInstancesPolicy=IgnoreNew` each hourly tick started a **second** copy on the same `<dst>.tmp` while
+the first was still running (its PowerShell child survives the limit and writes its own `OK` at 21:34:16Z).
+The same collision explains the 11:17Z instance this lane had reported as "code 1, cause not reproduced".
+
+**Defect 2 — a failing copy leaves no log line (proven on the host, 24/12 00:11Z).** Under Windows PowerShell
+5.1 — the launcher's engine — with `$ErrorActionPreference = "Stop"`, `2>&1` on a native command that writes
+to stderr turns the first line into a terminating `RemoteException` **before** `Write-Log`. Probe
+(`.tmp/ps51-stderr-stop-probe.ps1`): 5.1.26100 → `THREW RemoteException`, 7.6.11 → `REACHED rc=1`. On the original
+script, a `docker exec` writing to stderr gave exit 1 and **no log file at all**. Which error the colliding
+copies hit is therefore **not known** (SUPPOSE: `database is locked` on the shared `.tmp`); it will be in the
+log the next time it happens.
+**Defect 3 — a copy in flight was invisible** once the native base exists (the only start line was the
+pre-migration fallback notice).
+
+**Fix (commit on `seat/ai-01`, deployed on the seat 24/12 00:14Z, no task-definition change).** A named mutex
+(`Local\Hermes-State-Backup`) makes the hourly tick a logged `SKIP … tic ignore` while a copy runs; a copy in
+flight for 8 h or more exits 1 with `ALERTE`; every native call goes through `Invoke-Native` (stderr captured,
+`Rc` checked) so a failure writes `ERREUR … : <text>`; a `DEBUT` line and an `inflight` stamp make a running
+copy visible. The 45-min limit is kept on purpose: it is what still gives one tick per hour during a long copy,
+and that tick is now a `SKIP` line. Bench (`.tmp/sb-test/`, child `powershell.exe` 5.1 and `pwsh` 7 against a
+`docker` shim, scratch log): success → `DEBUT` + `OK`, exit 0; failure → `ERREUR docker exec (rc=1) : …`,
+exit 1; lock held → `SKIP`, exit 0; lock held 8.9 h → `ALERTE`, exit 1; `-DryRun` → exit 0, nothing written.
+The bench caught one bug in the first version of the guard: `ParseExact` with `AssumeUniversal` **alone** read
+a UTC stamp as local and printed « il y a -1.0 h »; it needs `AssumeUniversal -bor AdjustToUniversal`.
+
+**Not fixed by this.** The duration spread itself: it is the 9p contention, and its durable fix is the
+migration above — still gated on `myia-ai-01:Maintenance`'s explicit agreement on the hardened script.
+
 **CORRECTION + INCIDENT (24/12 08:30Z → 08:58Z) — the "second axis" above was a second gateway, started by
 this lane; every cron lane of the bot was dead for 6 h 39.** The paragraph above ("separate axis … unclean
 gateway restart … Telegram plugin lost") is **wrong on two points**: pid 519 was not "the gateway after an
