@@ -849,3 +849,58 @@ prints "NON PROUVE" and nothing is called fixed. `executions.db` unreadable = no
 under pwsh 7.6.11 and Windows PowerShell 5.1; PLAN run 09:04Z (0 run in flight, 741 Gio free on C:); the
 probes replayed read-only against the live container (`.tmp/test-migration-probes.ps1`, functions and the fd
 command extracted from the script by AST).
+
+## 2026-12-25 12:30Z — tir launched at 11:13Z, held at 11:59Z; the quiet minute is the real constraint
+
+**What happened.** At 11:05Z the gate was GREEN (41.01 GiB free, commit 84 %; Maintenance pre-tir 10:57Z:
+« porte VERTE depuis 10:07:05Z, 48,5 Go, commit 82,2 % »), window 12:00–14:00 local. At 11:09Z the PLAN run read
+3 runs in flight (`hermes-pr-review-ai01` started 11:05:22Z) and 712.3 GiB free on C:. The tir was launched at
+11:13Z in the background with `-Apply -QuietWaitSeconds 4200` (deviation from the 2400 default, disclosed to
+Maintenance at 11:14Z: the 3 runs in flight would outlast 2400 s). At 11:57Z the gate read 25.85–26.11 GiB free,
+commit 86 %, and the script was provably still in its quiet-wait loop (pr-review still `running`): the background
+task was stopped at 11:59Z. Verified unchanged after the stop: container `StartedAt` 23/12 14:08:21Z,
+`RestartCount=0`, `/opt/data/state.db` ordinary file 1 380 118 528 bytes, no `hermes-state` volume, no evidence
+dir. Memory series measured by this lane: 41.0 (11:05Z) → 25.85–26.11 (11:57Z) → 31.31 GiB (12:11:56Z) → 47.97
+(12:27Z). `myia-ai-01:vllm` (intercom 12:13Z) attributes the trough to a CoursIA CI wave on the self-hosted
+runner since ≈ 11:52Z — not measured by me.
+
+**Maintenance's rectification (12:23Z, `ai01-maint-hermes-reponse-suspension-20261225T1223Z`).** Their gate FILE
+stayed labelled « VERT depuis 10:07Z » while the level was 26–32 Go from 11:36Z to 12:11Z (35 min below the
+34.5 Go line; trough 26.0 at 11:56Z, commit peak 85.9 %). Lesson: **a gate label can lag the level — measure
+`FreePhysicalMemory` directly just before the gesture.** Their (a) was confirmed on their own direct reading
+(51.5 Go at 12:22Z, commit 79.0 %, two readings 5 min apart 52.0 / 51.5). They named the fallback window:
+**26/12 09:00–12:00 local (= 08:00–11:00Z)**, same condition (three 5-min readings ≥ 34.5 Go).
+
+**The constraint that actually blocked today's tir: the quiet minute.** The script stops the container only on
+a moment with zero `running` rows in `cron/executions.db` (two readings 5 s apart). At 12:27Z the gate was GREEN
+(47.97 / 47.87 / 47.97 GiB, commit 79.1–79.2 %) and Maintenance had confirmed (a), but three runs were in
+flight: `hermes-pr-review-ai01` since 12:05:21Z (53–58 min on its last three runs → ends ≈ 12:58–13:03Z),
+`notebook-audit` since 12:20:21Z (40–90 min → 13:00–13:50Z), `hermes-cluster-tour-ai01` since 12:13:21Z. No
+quiet minute before the 13:00Z end of the window, and the gesture (stop + copy + checks + boot) takes 10–20 min
+→ not fired. Pattern measured: pr-review is `5,35 * * * *` and lasts 53–58 min, so it overlaps the next tick;
+the quiet gaps are only ~4–7 min just before a :05/:35 tick when the previous run has ended. For 26/12 the
+one-shot `36d5d8fe` (26/12 08:57 local) launches `-Apply -QuietWaitSeconds ≈ 9500` (bound 10:40Z) so the gesture
+finishes before 11:00Z; if no quiet minute comes by the bound, the script returns without touching anything.
+
+**Cgroup OOM counters read (25/12 12:12Z, first time, via `docker exec hermes cat /sys/fs/cgroup/memory.events`
+and `memory.peak`).** `oom 3`, `oom_kill 1`, `oom_group_kill 0`, `max 4478`; `memory.peak` = 8 589 938 688 bytes =
+the 8 GiB limit + 4 KiB; `memory.max` = 8 589 934 592. Lifetime = this container instance (started 23/12
+14:08:21Z): at least one process in the cgroup was OOM-killed, and the container reached its memory cap once.
+The counters carry no timestamp. The `OOMKilled=true` flag of the container state is the flag of the PREVIOUS
+instance (`FinishedAt` 23/12 13:41:39Z), not this one. Candidate unclean gateway exits inside this container
+(ledger lines): 23/12 17:50:59 (pid 558), 18:24:16 (24736), 18:42:10 (24975), 19:28:32 (25294) — the 24/12
+02:02:35Z line naming 31077 was written by the throwaway container's gateway (pid 519, incident above); 31077
+stayed alive until the 08:42Z stop. Link between the oom_kill and any of these exits: SUPPOSE, not proven. The
+migration's `docker run` keeps the same 8g/8g limits (parity), so this is a pre-existing cap exposure, not
+something the tir changes.
+
+**Window of the 25/12 12 h surveillance (24/12 23:53Z → 25/12 12:11Z, before the tir).** 63 runs: 57 completed,
+3 failed (`pr-review` 03:35:21Z and `notebook-audit` 06:20:22Z « Response remained truncated after 4 continuation
+attempts »; `inbox-poll` 08:38:31Z `WriterMutexTimeout`), 3 running at read time. Two `completed` runs died on a
+malformed tool call: pr-review 08:05:58Z (no bilan) and 10:58:23Z (review 6506847486 posted 10:56:49Z before
+the abort). Writer-patience warnings in `errors.log`: 37 over ~12 h (≈ 3.0/h; peak 17 in hour 08Z, 5 in 09Z, 1
+in 11Z) — the contention witness, to re-measure after the tir. Reviews: 12 distinct `[Hermes` ids cited by the
+window's pr-review reports, 12/12 REST-verified (author clusterManager-Myia, first line `[Hermes`, all
+COMMENTED; 10 CoursIA, 2 roo-extensions; first 6502530294 at 00:40:45Z, last 6507288742 at 11:56:17Z). Telegram
+UTC day 25/12: 29 delivered / 0 failed. Hourly copy: the 10:17:02Z copy ended OK at 12:04:58Z (1 380 118 528
+bytes in 6 474 s); the 11:17Z tick was a mutex SKIP. Tour published: T#277.
