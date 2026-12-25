@@ -64,8 +64,12 @@ if ($Weekly) {
         $p = Join-Path $Volume $cand
         if (Test-Path -LiteralPath $p) {
             $it = Get-Item -LiteralPath $p
-            if ($it.LinkType) {
-                Write-Host "[SKIP] $cand est un lien symbolique vers $($it.Target) - un tar de lien ne porte aucun contenu"
+            # 2026-12-25 (mesure) : un lien cree par le conteneur sur le montage 9p est un
+            # LX symlink WSL (reparse 0xa000001d) : Windows ne le voit pas comme un lien
+            # (LinkType VIDE) -> tester aussi l'attribut ReparsePoint. tar.exe echoue
+            # bruyamment sur un tel lien (Cannot stat), mais le garde-fou doit le nommer.
+            if ($it.LinkType -or ($it.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                Write-Host "[SKIP] $cand est un lien (LinkType=$($it.LinkType), attributs=$($it.Attributes)) - un tar de lien ne porte aucun contenu"
                 continue
             }
             $StateFile = $cand

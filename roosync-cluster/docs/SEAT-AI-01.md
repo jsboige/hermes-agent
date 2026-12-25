@@ -701,6 +701,48 @@ failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20
 `completed`/`failed` in `executions.db`; (5) the hourly copy's duration and the first backup archive carrying
 `state-backup.db`. If (2) is not WAL, the migration bought nothing and must not be reported as a fix.
 
+## 2026-12-25 — Maintenance GO with a named window (12:00–14:00 local); pre-flight measured
+
+**Agreement** (DM `msg-20261225T011942-ovdh7s`, 25/12 01:20Z, reply to
+`hermes-maint-migration-relance-20261225T0017Z`): (a) explicit GO on the hardened script `fdef5da87bc`
+**with a window they name** — 25/12 **12:00–14:00 local** (not 09:00–12:00); three conditions: Qdrant
+build (01:17Z → ~10:17Z) and CoursIA-2 seed-99 GPU (ETA 03:55Z) finished; before the tir, proof on a copy
+that the Windows client sees the link (`Get-Item $VolumePath\state.db` → `LinkType`), otherwise proof that
+nothing reads `state.db` from Windows; during the tir they watch Docker and memory, and the tir does not
+happen if the memory gate is not GREEN (32 GB free) or commit reaches 90 %. They do not fire themselves (c).
+
+**State at 08:30Z (before the window).** `docker exec hermes readlink -f /opt/data/state.db` →
+`/opt/data/state.db`, ordinary file 1 367 080 960 bytes, no `/opt/state`, container up 42 h (no change
+since 24/12 08:44Z). The pre-tir one-shot fired at 09:29 local: GO read, tir NOT fired (the agreed window
+starts at 12:00 local), one-shot re-armed at 12:05 local (`295a39f6`).
+
+**Symlink proof on a copy, Windows side (08:31Z, probe `C:\Users\MYIA\.hermes\.linkprobe-20261225\state.db`,
+created by the same `ln -s` path as the script, removed after).** Windows does **not** see the link as a
+link: `Get-Item` → `LinkType` empty, `LinkTarget` empty, `Length` 0, Attributes `Archive, ReparsePoint`;
+`ResolveLinkTarget(true)` empty; `fsutil reparsepoint query` → tag **0xa000001d** (IO_REPARSE_TAG_LX_SYMLINK),
+data `/opt/state/state.db`; `cmd /c dir` → `<JUNCTION>`; `Get-Content` → error "Le système ne peut pas
+accéder au fichier" (the read fails — not a 21-byte content); `tar.exe` → `Cannot stat: Invalid argument`,
+exit 1, 29-byte archive. Consequence: **no Windows reader may read `state.db`**. Host-side readers
+inventoried: `Hermes-State-Backup` (docker exec, `state_backup.py`), `hermes-backup.ps1` (docker run
+`--entrypoint sh`, backup + tar), `hermes-backup-essentials.ps1` (weekly: reads `state-backup.db`, ordinary
+file 1 351 350 912 bytes, last OK 04:19:50Z, first candidate in its list) — its fallback guard tested
+`LinkType` only (empty on an LX symlink), hardened on 25/12 to also test the `ReparsePoint` attribute; the
+fallback is not reached while `state-backup.db` exists and would fail loudly (`tar.exe` exit 1). Six
+`Hermes*` scheduled tasks: none other references `state.db`.
+
+**Recreation config checked against the live container** (the script re-runs `docker run`): image
+`hermes-agent:sync-20261203`, `unless-stopped`, memory 8g / memory-swap 8g, pids 1024, bridge, no published
+port, no ExtraHosts, no `-e` beyond the image (13 env names = 13 image names), single bind
+`C:\Users\MYIA\.hermes:/opt/data`. Repo `restore-config.sh` == volume copy (sha256 `ccd62b42…`, identical,
+no CR).
+
+**Conditions read at 08:37Z.** Qdrant build done (points 29 947 766 at 06:19Z; the nightly Drive upload
+runs to ≈ 16:56Z — outside the build condition); seed-99 CoursIA-2 training done (03:55Z), GPU post-eval
+`by4vccxzi` in flight; **free memory 27.7 GiB (commit 81.2 %) — below the 32 GB gate**. The gate is re-read
+at 12:05 local; if not GREEN the tir is not fired. A copy is in flight since 05:17:03Z (3.3 h at 08:33Z):
+the tir's `docker stop` will interrupt it — `state-backup.db` stays at the last complete copy (04:19:50Z)
+and the script hashes source and copy after the stop.
+
 ## 2026-12-25 — hourly coherent copy: three defects measured on 9p, organ hardened (tir still not done)
 
 **Copy durations measured on 24/12 (base still on the 9p mount, `roosync-cluster/logs/state-backup.log`).** The
