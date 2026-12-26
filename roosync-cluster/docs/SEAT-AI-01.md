@@ -904,3 +904,78 @@ window's pr-review reports, 12/12 REST-verified (author clusterManager-Myia, fir
 COMMENTED; 10 CoursIA, 2 roo-extensions; first 6502530294 at 00:40:45Z, last 6507288742 at 11:56:17Z). Telegram
 UTC day 25/12: 29 delivered / 0 failed. Hourly copy: the 10:17:02Z copy ended OK at 12:04:58Z (1 380 118 528
 bytes in 6 474 s); the 11:17Z tick was a mutex SKIP. Tour published: T#277.
+
+## 2026-12-25 23:57Z — Surveillance 12 h (25/12 11:53Z → 23:57Z) : WATCH ; tir reporté au 26/12 09:00–12:00 locales ; Q19 close par son critère
+
+**Verdict : WATCH.** Aucun critère d'escalade (a)–(d) franchi : le bot est vivant, ses crons tournent, le bus
+RooSync répond, les backups passent, aucun run mort non détecté. Le tir de la migration `state.db` reste
+**non fait** et la contention 9p **non réparée**.
+
+**Siège mesuré (25/12 23:53Z).** Conteneur `hermes` Up 2 j, 0 restart ; passerelle unique pid 88362
+(etime 1 d 15 h 10) ; 964 MiB / 8 GiB ; CPU 2,4 % ; 167 pids. Hôte : 26,44 Gio libres, commit 86,7 % ;
+C: 707,4 Go / D: 261,9 Go / F: 1 560,5 Go libres. `state.db` toujours un **fichier ordinaire** de
+1 380 118 528 o (pas de lien, pas de volume `hermes-state`) ⇒ le tir du 25/12 n'a rien touché.
+
+**Crons du bot, fenêtre 25/12 11:53Z → 23:57Z (`cron/executions.db`, lecture seule).** 65 runs = **64
+completed / 1 failed / 0 running**. Le seul échec : `pr-review` 13:35:23Z → 13:52:34Z, « Response remained
+truncated after 4 continuation attempts ». L'organe `hermes-cron-output-watchdog.ps1` est `OK` à 23:41Z
+(cumul 1190) ; le watchdog reviews est `OK` à 23:37Z (dernier avis 0,6 h, 110 PR ouvertes) ; le watchdog
+cluster-tour a `SKIP` (feu 12:13:21Z, `last_health` 12:34:30Z, ok=86 / missing=54) et le **tour T#278** a été
+publié sur `global` à 12:33Z. Aucun run mort sans trace : les 65 runs de la fenêtre ont un enregistrement.
+
+**Reviews : 30 mesurés, 27/27 relus au REST.** Les rapports pr-review de la fenêtre citent 27 ids d'avis
+distincts ; 3 avis supplémentaires ont été postés sans id cité. Contrôle REST : auteur `clusterManager-Myia`,
+première ligne `[Hermes`, 20 COMMENTED / 7 APPROVED. Un **deuxième acteur** a été identifié : le compte
+GitHub `myia-ai-01` (User, créé le 17/04/2026) = lane `myia-ai-01:CoursIA` ; ses corps commencent par
+`[ACTION] Relue à la tête …` ou `[APPROVED] Lu à la tête …`, **jamais** `[Hermes` ⇒ les marqueurs sont
+disjoints, l'attribution reste lisible.
+
+**Deux doublons sur une même tête de PR (mesure REST) — ils ferment Q19.**
+- CoursIA #34807, tête `147097d0` : lane `myia-ai-01` **CHANGES_REQUESTED** 22:08:38Z (1 394 o) puis bot
+  **COMMENTED** 22:09:32Z (4 426 o) — **54 s** d'écart.
+- CoursIA #34710, tête `51d68f4b` : lane **APPROVED** 13:21:59Z (335 o) puis bot **COMMENTED** 13:29:16Z
+  (6 222 o) — 7 min 17 s d'écart.
+Q19 portait exactement ce critère (« un doublon sur la même tête ») : elle est **close le 25/12 23:57Z**, le
+défaut (c) restant en vigueur et le reco (b) ne s'appliquant que sur lettre du user.
+
+**La vue GraphQL a régressé — le REST porte seul le verdict.** `check-review-bodies.py` sort en **exit 2
+INCONCLUSIVE** : le Contributions View est à **804 h de retard** (tête = 22/11 11:57:07Z ; il était à 02:52Z
+le 25/12, soit une régression dans le temps). Ce n'est plus un simple retard : la fenêtre des 100 entrées
+est structurellement trop petite et se fige sur CoursIA. Conséquence : toute affirmation de fraîcheur des
+avis doit venir du REST sur les PR nommées par le rapport du bot.
+
+**Contention 9p — témoin qui suit la charge, pas une panne continue.** Avertissements de patience d'écriture
+dans `errors.log` : 3 à 13Z, 3 à 15Z, puis **ZÉRO de 16Z à 23:57Z** (pointe 17/h à 08Z le 25/12). La contention
+n'est donc pas réparée, mais elle n'est active que sous charge : c'est un **débit**, pas un blocage.
+
+**Tir du 26/12 : la porte mémoire n'est pas la contrainte, la minute calme l'est.**
+Maintenance (GO 25/12 12:23Z) : fenêtre **26/12 09:00–12:00 locales (08:00–11:00Z)**, condition = trois
+relevés espacés de 5 min à ≥ 34,5 Gio et commit < 90 %. Au moment de la relecture (25/12 23:53Z) l'hôte
+était à **26,44 Gio / 86,7 %** ⇒ condition non remplie ; l'organe mémoire de Maintenance était RED à 18:42Z.
+La vraie contrainte reste la **minute calme** : le tir ne s'exécute que si `cron/executions.db` ne contient
+**zéro** ligne `running` à deux relevés espacés de 5 s. `pr-review` (`5,35 * * * *`) dure 53–58 min et
+chevauche son tick suivant ⇒ les trous calmes ne durent que ~4–7 min, juste après la fin d'un run et avant le
+tick :05/:35. Le one-shot **`3a43657e`** (26/12 08:57 locale, `-QuietWaitSeconds 9500`, geste borné à
+10:40Z) porte ces consignes ; s'il ne trouve pas de minute calme il rend la main **sans rien toucher**.
+
+**Budget des blocs épinglés du `global` saturé.** La première écriture de mon bloc a été **refusée** par
+#5148 (`cap-dashboard`) : 1 851 o proposés, 65 421/65 536 o déjà ⇒ 65 852 > plafond. J'ai **raccourci mon
+propre** bloc (1 264 o) sans toucher celui d'aucune autre lane ; reste **~271 o** de marge flotte. `[WARN]`
+postée sur `global` : relever `ROOSYNC_PINNED_DASHBOARD_MAX_BYTES` ou tailler les blocs voisins est une
+décision du propriétaire du store, pas de cette lane.
+
+**Cgroup (relu 25/12 23:53Z).** `memory.events` : `oom 3 / oom_kill 1 / max 4478` ; `memory.peak` =
+8 589 938 688 o = le plafond 8 Gio + 4 KiB ; `OOMKilled=true` dans l'état du conteneur = l'instance
+**précédente**. Toujours non horodaté, toujours non attribuable à un exit précis.
+
+**Backups et skills.** Copie horaire 23:17:02Z → `OK` 23:43:55Z (1 400 000 512 o en 1 611 s) ; archive GDrive
+`hermes-essentials-20261225-0053Z.tar.gz` (2 940 039 o), `NextRunTime` 26/12 01:53, `LastTaskResult=0` ;
+cache-prune `DONE` 25/12 01:47Z. Skills : pr-review 66 636 car. (le bot applique sa rotation :
+`references/lecons-2026-12-25-cycle*.md` neufs), coordination 58 291, audit 51 330 ; **aucun** au-dessus de
+90 k, **aucun** `.rollback-broken`.
+
+**Registre user.** Q19 close (critère atteint, deux doublons mesurés) ; **Q20 seule ouverte** (rotation du
+jeton bearer MCP du bus) ; Q18 close. Entrée `global` re-posée (`hermes-ask-user-20261225T2357Z`) ; organe
+relu : `announced_open=1`, 2 closes, 0 avertissement.
+
+**Crons du harnais.** Surveillance **`bd9d528a`** (`23 */12 * * *`, job unique) ; one-shot tir **`3a43657e`**.
