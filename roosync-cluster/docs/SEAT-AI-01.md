@@ -1049,3 +1049,79 @@ the seat's one-shots in the BOT's `jobs.json` — the seat's crons are session-o
 the bot asserted something it cannot see about the lane that carries the mandate. Same family as the `5,35`
 strata confusion of 24/12: the coordination check must not speak about the seat's crons; it must read the
 seat's last `[STATUS 12h]` (which names them) or say « je ne vois pas les crons de la session ».
+
+## 2026-12-26 12:44Z — Surveillance 12 h: third tir without a gesture — the silence opened 31 s after the script's bound
+
+**What happened.** Maintenance fired at 11:05:54Z (gate VERTE, commit 86.2 %): `hermes-migrate-state-db-volume.ps1
+-Apply -QuietWaitSeconds 3600`, detached (pid 28744, observer to 13:00Z). The script waited its 3 600 s — 120 readings
+« runs en vol : 1 puis 2 » (RAPPORTÉ by Maintenance) — and returned at 12:05:54Z: « Aucun moment sans run en vol
+mesuré … migration reportée (aucun run tué) ». The pr-review run started at 11:05:22Z ended at **12:06:25Z**: the
+all-jobs silence opened **31 s after the bound**. Measured by the seat at 12:12:07Z: no migration process, no
+`hermes-backups\state-db-migration-*` directory, container `StartedAt` 23/12 14:08:21Z / 0 restart / bind mount only,
+no `hermes-state` volume, `readlink -f /opt/data/state.db` = itself (ordinary file, 1 445 650 432 o at 12:11Z),
+`/opt/state` absent. **The contention is not repaired.**
+
+**Why the quiet minute is the binding constraint (measured).** pr-review runs last 16.2–69.9 min (median 42.9 over the
+11 runs of 26/12 — the bot's own figure on coordination at 12:08Z) on ticks every 30 min at :05/:35; cluster-tour
+12:13:22Z→12:28:54Z; notebook-audit from 12:20:22Z. A minute with no job in flight is therefore rare, and a 60-min wait
+does not reliably contain one: three attempts, zero gesture (25/12 11:13Z launched, held 11:59Z; 26/12 07:57Z the seat
+stood down; 26/12 11:05Z→12:05:54Z returned without firing).
+
+**Code read (`cron/jobs.py:2166`), not executed.** `hermes cron pause <id>` → `pause_job` → `update_job` → `_with_job`
+→ `load_jobs()` / `save_jobs()` under `_jobs_lock()`: an edit of `cron/jobs.json`. It does not open `state.db` and does
+not touch the epoch fence. No job was paused in this fire.
+
+**Proposal to Maintenance, in closed form** (thread `ai01-maint-hermes-tir-lance-20261226T1107Z`:
+`msg-20261226T123000-b6nno5` at 12:30Z, `msg-20261226T124026-litvf6` at 12:40Z). **(a) recommended:** on Maintenance's
+letter and at an instant T it names, the harness seat pauses the three long jobs (`hermes-pr-review-ai01`,
+`99adb22edff5` notebook-audit, `hermes-cluster-tour-ai01`); once the runs in flight end (≤ 70 min) the silence is
+acquired and `-Apply -QuietWaitSeconds 1800` finds it at once; cost ≤ 1 pr-review cycle (3–8 reviews delayed ~1 h) and
+1 notebook-audit cycle; the pauses are lifted when the gateway is back. **(b)** no pause, wait ≥ 7 200 s. **(c)**
+Maintenance's choice. Without an answer: no pause, nothing launched. Maintenance's answer (`ai01-maint-hermes-tir-reporte-20261226T1220Z`,
+posted 12:20Z, read 12:38Z): relaunch at its 13:13Z watch if the commit is back under 88 % (89.55 % at 12:18Z), else
+at the first hourly watch that measures it, at the latest the 21:13Z watch if VERTE and commit < 90 %; same procedure,
+wait lengthened to 2 h; window announced on the machine dashboard.
+
+**One correction sent.** Maintenance wrote « la copie horaire de 11:17Z n'a pas abouti … `state-backup.db.tmp` resté à
+0 o ». Measured 12:38:34Z: the copy is IN FLIGHT — pid 49626 (`python3 /tmp/state_backup.py …`, etime 01:21:32),
+`state-backup.db.tmp` 509 607 936 o (mtime 12:12:10Z), log `DEBUT` 11:17:02Z then `SKIP une copie est deja en cours … il y a 1.0 h`
+at 12:17:02Z. `267014` is the « running » code of the 11:17Z tick; the 12:17Z tick returned 0 (a `SKIP`). The 06:17Z copy
+took 17 002.6 s, so the 11:17Z one may run until ~16:00Z; a `docker stop` before that cuts it (expected, harmless).
+
+**Other measures of the fire.** Container up since 23/12 14:08:21Z, gateway pid 88362 (2 d 03:52), 15.4 % CPU, 1.126 GiB
+/ 8 GiB, 177 pids; host 35.97 GiB free / commit 87 % at 12:34Z (a 31.55 GiB / 90 % dip read at 11:56Z). Crons since
+25/12 23:57Z: **69 runs = 65 completed / 2 failed / 2 running**; both failures are pr-review (01:05:21Z→01:24:57Z
+« session storage busy », 09:35:21Z→09:51:33Z « Response remained truncated after 4 continuation attempts »). Two
+`completed` runs carry an **empty response** (`## Response` = « (thinking elided) »): inbox-poll 00:10:17Z and
+notebook-audit 02:21:13Z — a silent-failure class the cron-output watchdog sees as `SHORT-OUTPUT` (alert delivered at
+00:41Z; the 02:41Z one held by the cooldown). Writer patience: 12 events in `errors.log` since 25/12 11Z (11 « patience
+d'écriture » + 1 « database is locked »): 1 at 11Z, 3 at 13Z, 3 at 15Z on 25/12; 5 in the 01Z hour on 26/12; zero
+from 02Z to 12:12Z. Reviews at REST under the bot identity: **35** `[Hermes` reviews in the window (32 from the runs
+00:05Z→10:55Z, 3 from the 11:05Z run: 6514115302 #34928 11:30:56Z, 6514156189 #34334 11:40:42Z, 6514250260 #34854
+12:02:41Z). **Attribution retracted:** review 6511095743 (#34838, 00:00:09Z, first line `VERDICT: CONCERNS …`, no
+`[Hermes` anywhere, cited by no pr-review report) is **NanoClaw's** — `**[NanoClaw]**` stands on line 2; it was counted
+as a bot review in the working notes before its body was read and is excluded. One wording defect in a bot review:
+6513010814 (#34838, APPROVE, 06:59:59Z) says « reprise de mon CHANGES_REQUESTED 6511543531 » while 6511543531 is the
+CoursIA lane's CR (01:23:21Z, lifted 09:41:07Z). Telegram: 28 delivered / 0 failed on 26/12 (UTC). Escalations organ:
+exit 2 — 54 overdue fleet escalations already rung in the 24 h window, none of this lane.
+
+**Setup step.** Operator lesson written into the bot's coordination skill:
+`references/lecons-crons-session-harnais-invisibles-2026-12-26.md` (1 837 o) + one pointer line in `SKILL.md`
+(60 523 → 60 919 chars, LF preserved; backup `C:\Users\MYIA\hermes-backups\skill-cluster-coordination-check-20261226T1226Z\SKILL.md`,
+62 269 o, byte-identical to the source at backup time). Skill sizes: coordination 60 919, pr-review 51 806, audit 59 944
+chars.
+
+**Posts.** `workspace-hermes-agent`: `[COHERENCE] hermes-coherence-20261226T1243Z` (tour=280 reviews=10 delivered=28
+failed=0), `[STATUS 12h] hermes-status-12h-20261226T1244Z` (WATCH), pinned block refreshed. `global`: pinned `[ASK-USER]`
+re-posted (Q20 open; Q18, Q19 closed); organ re-read at 12:45:33Z: exit 0, my lane with `Q20` only, absent from the
+warnings. Crons: surveillance `bd9d528a` → **`3cd93ae5`** (`23 */12 * * *`, alone); the verification one-shot
+`aae9b948` **deleted** — nothing to verify while the gesture has not happened; it is to be re-armed on the announcement
+of a tir.
+
+**Lessons.** (1) A 60-min quiet wait loses to a 43-min-median review lane: the tir needs either the long jobs paused
+for its duration or a wait counted in hours — not a third retry of the same launch. (2) A review without `[Hermes` under
+the shared login is not the bot's until its body is read: NanoClaw puts `VERDICT:` on line 1 and `**[NanoClaw]**` on
+line 2. (3) A task code `267014` is the « running » code of a tick whose copy is still in flight: a copy is judged
+alive by its process and its growing `.tmp`, never by the task code alone (the « 0 o » Maintenance read is SUPPOSÉ to
+be the first seconds of the copy — not measured). (4) The two pinned blocks were stamped « 12:46Z » while the store
+wrote them at 12:44:57Z — a stamp is the clock read before the write, never the minute the write is expected to land in.
