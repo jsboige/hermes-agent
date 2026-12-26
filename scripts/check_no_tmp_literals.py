@@ -220,6 +220,11 @@ def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]
 # Files that carried literal /tmp paths when this check landed, with their hit counts.
 # Burn-down list: fix or mark, then delete the entry. Regenerate with --print-baseline.
 _BASELINE: dict[str, int] = {
+    # seat/ai-01 branch only (PR #26): container paths and dry-run examples in harness docs.
+    # Kept ahead of the upstream entry so the branch merges cleanly with PR #29's block.
+    ".claude/cron-surveillance-prompt.md": 3,
+    "roosync-cluster/docs/SEAT-AI-01.md": 2,
+    "roosync-cluster/prompts/hermes-notebook-audit.prompt.md": 1,
     # a tree listing inside a fenced code block; an inline marker would render on the page
     "website/docs/getting-started/nix-setup.md": 1,
 }

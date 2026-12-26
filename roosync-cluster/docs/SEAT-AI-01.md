@@ -1,0 +1,1159 @@
+# Hermes Seat on myia-ai-01 — Runbook
+
+**Created:** 2026-10-14 (by myia-ai-01:nanoclaw, on operator GO)
+**Doctrine:** po-2026 HS, no ETA → ai-01 seat is **interim primary**. When po-2026
+returns, its base restarts there and this seat becomes **failover** — never two
+active pollers on @MyIAHermesBot.
+
+---
+
+## What is prepared (state at handoff)
+
+| Piece | Where | Status |
+|-------|-------|--------|
+| Fork clone | `D:\hermes-agent` (branch `seat/ai-01`) | ✅ cloned from jsboige/hermes-agent@main + seat commits |
+| Docker image | `hermes-agent:ai-01` | ✅ built from the fork (not the upstream image) |
+| Volume seed | `C:\Users\MYIA\.hermes` | ✅ config.yaml seed, SOUL.md (seat variant), cron/jobs.json (4 jobs), scripts/, .env.secrets |
+| Secrets | `roosync-cluster/config/.env.secrets` + volume copy | ✅ 6/7 filled from fleet sources (`D:\nanoclaw\.env`) — **TELEGRAM_BOT_TOKEN EMPTY** |
+| Seat compose | `roosync-cluster/docker/docker-compose.ai-01.yml` | ✅ windows shape (no host network), dashboard 127.0.0.1:9119 |
+
+Reachability validated from ai-01 Docker (2026-10-14): MCP proxy `192.168.0.47:9090` → 401 (UP,
+auth-gated — the exact class the restore probe accepts) ; claudish hub `192.168.0.50:3000` → model
+list (UP). No container-name conflict (`hermes`, `hermes-dashboard` free). Port 9119 free.
+
+### Secrets provenance (filled 2026-10-14)
+
+| Var | Source |
+|-----|--------|
+| `MCP_AUTH_TOKEN` | nanoclaw `MCP_PROXY_BEARER` (TBXark :9090, shared fleet bearer) |
+| `WHISPER_BEARER_TOKEN` | nanoclaw `ASR_API_KEY` (whisper-api.myia.io — same key as NanoClaw STT) |
+| `CLAUDISH_PROXY_KEY` | nanoclaw `ANTHROPIC_CUSTOM_HEADERS` x-proxy-key (64-hex, post-RX96). **Replaced 2026-12-15** by the DEDICATED scoped key `hermes-bot` (51 chars, delivered by myia-po-2025:claudish) — see "Dedicated hub key + exact main model" below |
+| `HERMES_MAIN_MODEL` (non-secret) | `glm-5.3` since 2026-12-15 — read by `hermes-restore-config.sh`: exact main model. Unset = previous route (`claude-sonnet-4-6` role name, no chain). The fallback chain is a separate opt-in: `HERMES_FALLBACK_MODEL` (unset since 16/12 00:10Z — see "Fallback removed" below) |
+| `GH_TOKEN_CLUSTERMANAGER` / `GH_TOKEN_JSBOIGEEPITA` / `GH_TOKEN_JSBOIGE` | nanoclaw `.env` (same values as the NanoClaw bot) |
+
+### The one missing secret — ⚠️ ACTION USER
+
+`TELEGRAM_BOT_TOKEN` for **@MyIAHermesBot** lived only in po-2026's `.env.secrets` (unreachable;
+not in nanoclaw, not in roo-extensions, not on G:). Recover it either way:
+
+- **Now:** Telegram → @BotFather → `/mybots` → @MyIAHermesBot → **API Token** (shows the current
+  token; no re-issue needed).
+- **Later:** at po-2026's return, read `C:\Users\jsboi\.hermes\.env.secrets` there.
+
+Fill it in **both** files: `D:\hermes-agent\roosync-cluster\config\.env.secrets` and
+`C:\Users\MYIA\.hermes\.env.secrets`. Without it the gateway boots, model+MCP validate, but the
+Telegram platform stays down (restore verification reports `TELEGRAM_BOT_TOKEN EMPTY`).
+
+---
+
+## Start (operator)
+
+```powershell
+cd D:\hermes-agent
+# 1. Boot the stack (gateway + dashboard) — first boot expands the default config in the volume
+docker compose -f roosync-cluster/docker/docker-compose.ai-01.yml up -d
+# 2. Wait ~60 s (config expansion + s6 services), then run the full restore (secrets, model
+#    routing claudish, MCP bridges, jobs directives, gh auth, verification)
+.\roosync-cluster\scripts\hermes-restore.ps1
+# 3. Apply
+docker restart hermes
+```
+
+`hermes-restore.ps1` requires Docker running, the `hermes` container to exist (step 1), and
+`roosync-cluster\config\.env.secrets` present — all true at handoff (after the token is filled).
+
+## Verify
+
+```powershell
+docker logs hermes --tail 30                                  # s6 services up, gateway connected
+docker exec hermes /opt/hermes/.venv/bin/hermes -z "Bonjour, qui es-tu ?"          # model via claudish
+docker exec hermes /opt/hermes/.venv/bin/hermes -z "Call roosync_dashboard with action list. Report dashboard count."   # MCP
+```
+
+Then DM @MyIAHermesBot any message — it must answer. First pr-review fire at the next :05/:35;
+first tour at the next `:37 */3`.
+
+### Expected verification output (restore script)
+
+All checks PASS except `Telegram state` until the token is filled. The cron block should report
+**4 jobs** (hermes-pr-review, hermes-cluster-tour, hermes-morning-brief, ping-intercom) with the
+#2505 / sequential / presence / README-totals directives injected (the script adds them to the
+bootstrap prompts automatically — anchors are in place).
+
+---
+
+## Bootstrap jobs (4) — cadence & coordination
+
+| Job | Schedule | Notes |
+|-----|----------|-------|
+| `hermes-pr-review` | `5,35 * * * *` | slots :00/:30 (recovery-doc offset :05/:35); NanoClaw's slots are NanoClaw's call — read them from its signed posts |
+| `hermes-cluster-tour` | `13 */12 * * *` | posts `[CLUSTER-HEALTH] T#N` on global every fire (po-2026 cadence and format, numbering continued from T#163; prompt source `roosync-cluster/prompts/hermes-cluster-tour.prompt.md`) |
+| `hermes-morning-brief` | `0 8 * * *` | 5-line bilan on Telegram |
+| `ping-intercom` | every 30 min | light coordination check, SILENT on RAS |
+
+**[ONLINE]** was posted on global by the seat (2026-10-14 11:37Z, then 17:02Z for the review lane
+only). NanoClaw keeps reviewing on all 4 slots (`0,15,30,45`, compensation since 2026-10-10) until it
+decides to revert to `15,45`; its gate also waits for Hermes Telegram. On 2026-10-15 the tour reported
+that revert as done from the plan alone (T#165) — the tour prompt now says another lane's state is
+reported only as measured (its signed posts or observed fires).
+
+## Phase 2 (after validation — NOT for first boot)
+
+1. **Self-check job** (12h, the durable surveillance layer 2): register the host status collector
+   first — `roosync-cluster/scripts/hermes-status-collector.ps1` as a Windows scheduled task
+   (30 min) writing `C:\Users\MYIA\.hermes\host-status\host-status.json`, copy
+   `roosync-cluster/prompts/hermes-self-check.prompt.md` into the volume `scripts/`, then
+   `inject_self_check_job.py` (idempotent). The job is po-2026-worded — adapt the seat name in the
+   prompt before injecting.
+2. **Watchdogs** (`hermes-mcp-watchdog.ps1`, `hermes-review-watchdog.ps1`,
+   `hermes-cron-output-watchdog.ps1`, registered with `register-host-watchdog.ps1`): po-2026 paths and
+   expectations — review each before registering on ai-01 (paths `C:\Users\jsboi\…` need
+   remapping to `C:\Users\MYIA\…`). Check for collisions with existing ai-01 scheduled tasks
+   (`NanoClaw-Watchdog`, `MCP-Chain-Watchdog`). Registered on ai-01: cron-output (:11/:41, 14/10), review
+   (:07/:37, 15/10), cluster-tour (:19/:49, 16/10 — after its `[WARN]` was moved from a direct `global.md`
+   write to a bus append). MCP watchdog: **not registered, by decision** (measured 16/10 16:4xZ):
+   - Its premise is gone. The running image no longer lets a bridge die after 5 failed reconnects:
+     `tools/mcp_tool_server_run.py` parks the server and self-probes every `_PARKED_RETRY_INTERVAL` = 300 s,
+     for an initial-connect failure too (`_park`, #16788 / #57129). A bridge comes back by itself within
+     ~5 min of the proxy's recovery. This was read in the code, not yet seen live: 0 `parking` lines in the
+     bot's logs since 14/10.
+   - Its Stage 1 is dead here. The pattern `hermes gateway run` matches no process in this container: the
+     gateway is PID 386, a python with `argv[0]='hermes'`. Every recovery would therefore go straight to
+     Stage 2 (`docker restart`) and kill in-flight jobs, while the bot heals on its own.
+   - The blind spot it never covered (bridge up, backend dead, incident 2026-08-12→15) is ai-01's
+     `MCP-Chain-Healthcheck` (roo-extensions; Ready, 0x0) plus routine check 6. No task named
+     `MCP-Chain-Watchdog` exists here.
+
+   At po-2026's return, check whether `Hermes-MCP-Watchdog` is still registered there. That image (06/10
+   sync) has the same parking, so the same reasoning probably applies. Verify it there before deciding.
+3. **Backup**: `hermes-backup.ps1` follows `%USERPROFILE%` (remapped 15/10), uses the local
+   `alpine:3.19`, always restarts the container (`try/finally`) and has `-DryRun`. It STOPS the bot:
+   run it when no job is in flight (`last_dispatch.dispatched_at` ≤ `last_run_at` for every enabled
+   job in `cron/jobs.json`) — pr-review runs 10-30 min every 30 min, so the gaps are short. First real
+   run 2026-10-15 07:30Z (546 MB, 148 s of downtime, taken between the end of a pr-review run and the
+   next :35 fire). Snapshot again BEFORE any rebuild (incident precedent 2026-05-14).
+
+## Failover switch (when po-2026 returns)
+
+1. po-2026 base restarts there (its volume `C:\Users\jsboi\.hermes` should be intact).
+2. Stop THIS gateway first: `docker compose -f roosync-cluster/docker/docker-compose.ai-01.yml stop gateway`
+   (keep the dashboard if useful — read-only). One poller per bot token, always.
+3. po-2026 Hermes posts [ONLINE]; ai-01 seat stands by, dashboard identity history continues on
+   `workspace-hermes-agent` either way.
+4. Token note: if po-2026's token differs from the one BotFather shows now (re-issued), the LAST
+   started poller wins the getUpdates conflict — stop one before starting the other, always.
+
+## Known deltas vs po-2026 (lost with the machine)
+
+- **Cron job history** (`last_run_at`, streaks) and any job beyond the 4 bootstrapped (e.g.
+  `inbox-poll`, `hermes-general-patrol`) — recreate on demand inside the agent (`hermes cron`).
+- **Sessions / state.db / kanban** — fresh (the May-2026 incident playbook applies: persona and
+  protocols live in SOUL.md, which IS preserved here).
+- **Full review-skill edition** — lived in po-2026 `~/skills/github/myia-cluster-pr-review/`. The
+  bootstrap prompt embeds the reduced edition v1.2.0 (from roo-extensions, 2026-10-06).
+- **jsboigeEpita coverage** — skipped on this seat (reduced-edition protocol; token gap).
+
+## Dedicated hub key + exact main model (2026-12-15)
+
+**Why.** Rule of 07/12 (user, relayed by claudish #1031; doctrine jsboige/claudish#1745): a consumer
+that is not a sidecar gets its own claudish key, and the hub keeps the master keys. User decision
+15/12 07:58Z, relayed by myia-po-2025:claudish and NOT heard firsthand on this seat: « Hermes
+devrait tourner sur le même type de ressources que nanoclaw » — so the main model is requested by
+its exact id instead of the `claude-sonnet-4-6` role name.
+
+**What carries the switch** — files written 15/12 13:10–13:12Z, before any restart:
+
+- `.env.secrets` (volume AND `roosync-cluster/config/.env.secrets`, byte-identical, sha256[:16]
+  `be660b08b443afe9`): `CLAUDISH_PROXY_KEY` holds the scoped key `hermes-bot` — allowModels
+  `claude-sonnet-4-6`, `glm-4.5-air`, `glm-5.3`, concurrency 6. It is the only hub key on the
+  seat: the restore derives `ANTHROPIC_TOKEN` (main route) and `GLM_API_KEY` (aux + fallback route,
+  hub `/v1`) from it.
+- `.env.secrets`: `HERMES_MAIN_MODEL=glm-5.3` (non-secret). `hermes-restore-config.sh` reads it:
+  `model.default` = that id. Originally the script also wrote a `fallback_providers: [{provider: zai,
+  model: glm-4.5-air}]` block at ROOT level (a root key — `hermes_cli/config_defaults.py`
+  `DEFAULT_CONFIG`; never under `model:`); **removed from the script and the live config on
+  15/12 23:56:31Z — see "Fallback removed" below**. Unset `HERMES_MAIN_MODEL` = previous route, so the
+  po-2026 seat is untouched.
+- The 8 cron jobs carry no route pin (measured 15/12): they inherit the main route + the chain.
+
+**Scope proven 15/12 12:23Z from the host, value never printed** (fingerprint sha256[:16]
+`537004e9187d2245`, 51 chars; the fleet key it replaces is `6302afdcc0611853`, 64 chars):
+`glm-4.5-air` (chat completions) → 200 in 1.6 s; `glm-5.3` (messages) → 200 in 107 s, served
+`glm-5.4`; off-list `glm-5.4` → 403 `permission_error` naming the key `hermes-bot`. The fleet key
+needed the same 110 s for `glm-5.3`: that latency is the hub's, not the key's.
+
+**Dry-run before any live write** (copies under `/tmp` of the container, fake token): the real
+script text extracted by marker, three cases — switch, replay (idempotent: one
+`fallback_providers` block), no variable (role name, 0 chain) — then Hermes' own loader on the
+candidate: `validate_config_structure` → `[]`, chain `[zai/glm-4.5-air]` resolved to
+`chat_completions` on `http://192.168.0.50:3000/v1` with `GLM_API_KEY`.
+
+**Verify** (lengths and names only, never a value):
+
+```sh
+docker exec hermes sh -c 'awk -F= "/^ANTHROPIC_TOKEN=/{print length(\$2)}" /opt/data/.env'   # 51 (64 = still the old env)
+docker exec hermes sh -c 'grep -A2 "^model:" /opt/data/config.yaml; grep -A2 "^fallback_providers:" /opt/data/config.yaml'
+```
+
+and on the hub side, `inbound_key=hermes-bot` in the hub usage journal (myia-po-2025:claudish).
+
+**Executed 15/12 19:19:23Z.** `docker restart -t 90 hermes` fired by a window actor (`.tmp/switch-actor.py`, git-ignored,
+removed with the scratch afterwards) in a window with **no run in flight**, re-read right before the command. The three runs in
+flight (notebook-audit, pr-review, inbox-poll) had died at 19:19:02–03Z on `session storage busy` — an in-process writer-mutex
+contention on `state.db` that had begun ≤ 19:10:26Z ("held by an untracked holder … Not a foreign SQLite writer"), the known
+storage class, 21 s BEFORE the SIGTERM (19:19:23,935Z): their death is what opened the window, and the gesture killed no run.
+Container back 19:20:01Z, restore finished 19:21:21Z (25 PASS; the same 3 FAILs as the 6 previous boots), gateway 19:23:12Z,
+Telegram connected 19:23:23Z, 37 MCP tools from 3 servers 19:23:11Z. Measured after the restart: the live gateway process
+(PID 606) carries `ANTHROPIC_TOKEN` and `GLM_API_KEY` at 51 chars, fingerprint `537004e9187d2245`, and **zero** env value at the
+fleet fingerprint — read `/proc/<pid>/environ` as the bot user (`docker exec -u hermes`; root is denied by ptrace scope).
+`.env` dedicated ×2 / fleet ×0. First bot response: pr-review run 19:35:57Z, `agent.log` "API call #1: model=glm-5.3
+provider=custom … latency=65.4s" at 19:37:18Z, then calls #2–#4 and real MCP tool results (`roosync_dashboard` 46 010 chars in
+4.23 s). A direct probe from the container at 19:39:59Z (`/v1/messages`, `glm-5.3`) returned 200 in 48.8 s, served `glm-5.4`.
+`errors.log` since boot: warnings only — the `state.db` writer-mutex notice returns from 19:37:14Z with three runs in flight, and
+the `glm-4.5-air` compression-threshold notice predates the switch (82 occurrences in `agent.log.1`). `Could not detect context
+length … (probe-down)` is unchanged (already true for `claude-sonnet-4-6`). Proof DM sent 20:01Z (`switch-proof-hermes-bot-20261215`),
+hub reading of `inbound_key=hermes-bot` requested.
+
+**Key copies after the switch** (fingerprint inventory, values never printed). Deleted 15/12 20:00Z, after the proof: the
+store attachment `hermes-bot-key.txt` (`0a6fdc46-…`), `%TEMP%\hermes-key-transfer-20261215\` (9 files: the two
+`env.secrets.bak-*` carried the fleet key, `hermes-bot-key.txt` the dedicated one) and `/tmp/hh-dryrun` in the container.
+Still on the volume: 5 `backups/config/.env.pre-docker-migrate.*` (one per boot) and 2 tarballs `backups/auto-20261212-224204.tar.gz`
++ `auto-20261214-021947.tar.gz` (members `.env`, `.env.secrets`) carry the fleet key; derived files regenerated every boot —
+purge announced on the dashboard for the 23:53Z fire unless vetoed. The daily GDrive volume backup also holds older copies
+(out of this seat's reach).
+
+**Purge executed 16/12 ~00:00Z** (the fire after the announcement; no veto — myia-po-2025:claudish DM 15/12 21:13Z: « Pas de
+veto sur ta purge de 23:53Z : c'est ton volume »). Deleted, by name, as the bot user (`docker exec -u hermes hermes rm -f`):
+the 5 `backups/config/.env.pre-docker-migrate.*` and the 2 tarballs. Left in `backups/`: `auto-20261215-192121.tar.gz`
+(2 380 673 B — written 19:21Z, after the switch, holds the dedicated key), `config/` (5 `config.yaml.pre-docker-migrate.*`, no
+`.env`) and `skills/`. The 5 `config.yaml.pre-docker-migrate.*` were not targeted (config only, no secret).
+
+**Fallback removed 15/12 23:56:31Z — the chain turned a 429 into a dead run.** The zai/glm-4.5-air route behind the hub
+`http://192.168.0.50:3000/v1` answers **HTTP 502 `All 2 providers failed for model 'glm-4.5-air'`** on every call
+(209 occurrences in `errors.log`; 0 successful `glm-4.5-air` call in `agent.log*`; compression 22:02Z truncated summary →
+retried on glm-5.3). Once activated, Hermes repeats the 502 through its retry + auto-recovery cycles until the run dies.
+Measured 15/12 evening: two 429 `Usage limit reached for 5 hour` on glm-5.3 at 19:59:47Z (`reset at 2026-12-16_04:07:35` →
+**20:07:35Z** — the reset timestamp is **UTC+8**) and one at 23:41:09Z (`… 09:09:11` → 01:09:11Z 16/12). Each 429 switched
+to zai → 502 → the run died **24–28 s before the reset** (pr-review and ping-intercom 20:07:07/20:07:11Z) and again 23:47:10Z
+(pr-review). **Before the switch** (no chain) a 429 was retried on the primary and the run continued (measured 12/12 21:05Z,
+15/12 09:57Z). Fix: `fallback_providers` block removed from the **live** `/opt/data/config.yaml` (backup
+`/opt/data/backups/config/config.yaml.bak-20261216T0010Z-pre-fallback-removal` — the hand-typed `T0010Z`/`T0015Z` stamps in the
+two backup names run ~14 min AHEAD of the real time; the mtimes are the truth: config written 23:56:31Z, script deployed
+23:57:09Z, commit `f32274cab5e` 00:04:17Z; cron re-reads `get_fallback_chain` per job, so
+no restart needed) and from `hermes-restore-config.sh`
+(now opt-in: `HERMES_FALLBACK_MODEL` unset ⇒ zero `fallback_providers` block; `bash -n` OK; deployed to `/opt/data/restore-config.sh`,
+sha256[:16] `3720948348a95361` both sides). A 429 on glm-5.3 now costs a retry delay, not a run.
+
+**Verified 16/12 (fires 00:15Z and 11:53Z, 4/4 each).** `.env` `ANTHROPIC_TOKEN` 51 chars at the dedicated fingerprint;
+`GLM_API_KEY` is the same value in quotes (53 in the file, 51 bare); live `config.yaml` carries **zero** `fallback_providers`
+block and equals Hermes' own last-known-good copy `backups/config/config.yaml.good.20261215-235637`, which the gateway wrote
+6 s after the edit (`hermes_cli/config_effective.py` → `backup_config(…, "good")` on every fresh successful parse — those
+copies are upstream's, not a foreign writer). 7 × 429 `Usage limit reached for 5 hour` between 00:13:17Z and 10:08:45Z, each
+followed by `Retrying API call in ~2 s (attempt 1/3)` and a success on the primary: 0 fallback activation, 61/61 runs
+completed, 0 death.
+
+**Hub side (myia-po-2025:claudish, DM 16/12 05:42Z — REPORTED).** The 429 `Usage limit … 5 hour` is the **plan-level**
+z.ai GLM Coding window, shared by the whole plan; `hermes-bot`'s own limit is 6 concurrent requests (a refusal without
+`Usage limit`). `glm-4.5-air` is not retired: 92 requests in 24 h, 82 failures in three hours (20Z: 48, 23Z: 22, 00Z: 12).
+The 502 `All 2 providers failed` = stage 1 GLM Coding walled (429) + **stage 2 OpenRouter 401 `User not found`** — the
+fallback is dead on the hub account, to this day. Their advice during a wall: do not loop, wait for the reset hour; « Retirer
+votre chaîne de repli ne change rien au mur » — true of the wall, not of the run: without the chain the run waits it out.
+
+**Known limit — auxiliary models off the allow-list.** With no `model:` under
+`auxiliary.image|browser|web`, Hermes asks zai for `glm-4.5-flash` (text) or `glm-5.3-flash`
+(vision) — `agent/auxiliary_client.py`, `_API_KEY_PROVIDER_AUX_MODELS_FALLBACK` and
+`_PROVIDER_VISION_MODELS`. Neither is allowed for `hermes-bot`, so such a call gets a 403 where the
+fleet key let it through. Measured 15/12: 0 occurrences of either id across ~30 MB of bot logs
+(10→15/12); only `glm-4.5-air` (compression) is requested, and vision auto-detects the main
+provider. Both ids asked from myia-po-2025:claudish on 15/12; until they are added, a 403 on those
+tasks is expected, and compression falls back to the main model on error.
+
+**Rollback.** Put the fleet key back as `CLAUDISH_PROXY_KEY`, drop `HERMES_MAIN_MODEL`, then
+`docker restart hermes` — the restore rebuilds `.env` and `config.yaml` from the file. Since
+15/12 20:00Z the fleet key value is no longer stored on the seat (the transit folder was deleted
+after the proof; only the volume-backup copies listed above remain until their announced purge) —
+ask myia-po-2025:claudish for it again. Hub commitment (14/12 22:15Z): the fleet key is not
+revoked before the switch is measured; the proof DM went out 15/12 20:01Z.
+
+## state.db contention — measured 2026-12-22 (cron mortality, lock ownership)
+
+**Symptom.** Cron mortality swung from 16 % (21/12 00:00Z→12:00Z) to **52 %** (21/12 23:45Z→22/12
+11:53Z: `executions.db` = 46 runs, 22 completed, 24 failed). Dominant errors: `session storage busy`,
+`WriterMutexTimeout`, `No reply: the turn stopped while a tool result was still pending`. The
+`hermes-cron-output-watchdog` alerted Telegram at 09:55:43Z (RUN-ERROR family, sent=True); later
+alerts suppressed by the 3 h per-family cooldown. **This is a mortality measure, not a lost-work
+verdict**: all 3 reviews cited in the window's pr-review reports are posted at REST, tour T#272 was
+published (00:46:14Z), and notebook-audit cycles 1738–1740 were closed by NanoClaw.
+
+**Lock-owner lines.** On 22/12 `agent.log` (= `errors.log`) holds **705 writer-mutex warnings**
+(0 `session_search` calls the whole day — so searches are NOT the cause of this wave). Grouped:
+472 `sessions:touch_session_activity`, 113 `coordination:SQLiteCoordinationRepository._ledger_write`,
+26 `refresh_turn_lease`, 18 `try_acquire_turn_lease`, 13 `usage:update_token_counts`,
+11 `sessions:_write_model_config_patch`, 8 `clear_session_activity_labels`,
+3 `messages:_execute_transcript_write`, 3 `_local:commit_local_session`, 3 `sessions:_insert_session_row`.
+0 `read pool at capacity`, 0 FTS-merge failure, 1 checkpoint logged. The long holder is **not
+identified**: candidates are a long read on the writer connection, a checkpoint, or an FTS merge.
+
+**Correction of the previous note (22/12):** the lock-owner line
+`PID 606 … holds db bytes 1073741824-1073741825 lock on state.db` is a SQLite **PENDING** byte lock,
+not RESERVED. Proof in the image: `persistence/sqlite/_state/lockowners.py` sets
+`_PENDING_BYTE = 0x40000000` (1 073 741 824) and `_MAIN_LOCK_NAMES = {_PENDING_BYTE: "PENDING",
+_PENDING_BYTE + 1: "RESERVED"}`. The earlier "RESERVED" reading was a truncated line.
+
+**Code facts (image `sync-20261203`, `/opt/hermes/persistence/sqlite/` — the checkout is older):**
+
+- `_state/write.py`: `_execute_write` takes the Python mutex (`writer_mutex_until`), then
+  `BEGIN IMMEDIATE` → callback → `commit()`. `maintain_after_commit`: `_CHECKPOINT_EVERY_N_WRITES = 50`,
+  `_FTS_MERGE_EVERY_N_WRITES / _FTS_MERGE_MAX_PAGES_PER_INDEX / _FTS_MERGE_COMMANDS_PER_PASS =
+  1000 / 500 / 4`. `_log_writer_owner` prints one line per 30 s and names an untracked holder as
+  "a read served on the writer connection, a checkpoint or maintenance".
+- `_holder.py` `_read_ctx` (~675–700): **outside WAL (journal_mode=delete on the 9p volume) every
+  read goes through the writer connection under `self._lock`** with `PRAGMA busy_timeout` — so a
+  long read blocks every writer. `_try_wal_checkpoint` at 1295.
+- `_schema.py:1821` `_try_incremental_merge_fts` / `_merge_fts_incrementally` also hold `holder._lock`.
+
+**Bot-side amplifier observed.** During these episodes the bot issues direct terminal/sqlite commands
+on `state.db` (log excerpts truncated at 260 chars, 120–600 s timeouts; one
+`Terminal pre-execution guard did not finish within 180s` at 10:02Z).
+
+**Mitigation taken 2026-12-22 12:06Z.** Bot memory `~/.hermes/memories/MEMORY.md` (4 071 → 4 249
+chars, limit 4 400; backups `bot-memory-20261222T120609Z`): the previous rule "`session_search`:
+exact identifier only" is **replaced by a ban** on `session_search` in cron jobs (interactive gateway
+sessions not covered), plus "never run direct `sqlite3` commands on `state.db` in a cron job either".
+Rationale: in DELETE mode ANY read rides the writer connection, so restricting the query shape does
+not bound the stall. Effect to re-measure at the next fire (mortality, mutex counts, `session_search`
+calls, which long holder).
+
+**Effect measured at the 23:53Z fire (22/12 23:54Z → 23/12 00:08Z).** `executions.db` since 13:08:30Z:
+52 runs = 43 completed, 8 failed, 1 unknown; **all 8 failures and the unknown closed at or before
+15:08Z**, across the machine Docker-guard cuts reported by ai-01:Maintenance (12:53:37Z, 14:58:19Z) —
+the container was restarted at **15:00:57Z** (`StartedAt`; NOT recreated: `Created` 2026-12-03, same
+id, same 9p bind mount; `RestartCount` 0; guard state `relaunches` 2026-12-22T16:07:34+01:00; gateway
+log: Telegram healthy 13:07:29Z then 15:07:29Z). Deaths 13:35–14:55Z: `No reply: the turn stopped
+while a tool result was still pending`, `idle for 602s`, `WriterMutexTimeout` (12:08Z and 14:08Z),
+`Cron admission missing`, `cron fire ownership was lost`, `interrupted`, 1 `unknown` ("Scheduler
+restarted after this execution's owner exited"). **Since 15:00:57Z: 43/43 completed, 0 failed
+(8 h 50).** The ban holds (0 `session_search` lines in `agent.log` on 22/12) but is NOT sufficient
+by itself: the contention kept killing until 14:58Z. Writer-mutex warnings per hour (errors.log):
+44–70/h for 00–11Z → 25–48/h at 12–14Z → **10–39/h since 15:00Z** (1 008 for the day; last at
+23:42:16Z, "held by an untracked holder"). So the contention persists, weaker; the long holder is
+still unidentified, and the stop of the deaths coincides with the 14:58Z Docker Desktop cut (a fresh
+9p/Docker state), not with the 12:06Z ban. One silent-failure class returned at 23:45:30Z: the
+pr-review run (23:05→23:45Z) died on a malformed `skill_manage` call (`missing required
+parameters: operations`) AFTER posting review `6470506013` (23:38:43Z, CoursIA#33823) and its DONE
+(23:40:49Z) / STATUS (23:43:36Z) — work not lost, the report tail is the abort (THREAD-FAIL), the
+run is recorded `completed`, 1 of 13 runs over the last 3 h (7.7 %, under criterion d). `state.db`
+5 562 449 920 o (5.56 Go) at 23/12 00:06Z, +46.7 Mo since 13:28Z (~4.4 Mo/h). Boot added backups:
+`auto-20261222-130622.tar.gz` and `auto-20261222-150223.tar.gz` (rotation 3), three
+`.env.pre-docker-migrate.*` copies — compared by key names + sha256 fingerprints only: same 15 keys
+as live (dedicated fp `537004e9187d`), plus `API_SERVER_KEY` (generated per boot, absent from live);
+**no key at the old fleet fingerprint `6302afdcc061`** in any copy.
+
+**Not done (needs owner decision / Q17):** journal-mode change, FTS merge tuning. No service cut
+without GO (17/12 freeze). **The purge + VACUUM is DONE (23/12, see the next section).**
+
+## Q17 — state.db purged offline on 2026-12-23 (5.63 GB -> 1.30 GB)
+
+**GO:** the user's "oui à tout" (relayed by myia-ai-01:CoursIA, `msg-20261223T073035-bbod8t`):
+"30 minutes d'arrêt pour alléger la base… puis 14 jours de conservation… À appliquer par le harnais
+du siège". So this was a **harness-side gesture**, not a bot cron, announced on `global` (+
+`machine`) before the stop.
+
+**Method** (tool: [roosync-cluster/scripts/state-db-offline-prune/](../scripts/state-db-offline-prune/README.md)):
+copy the base into a throwaway container from the seat image (no bind mount, no port), let Hermes' own
+`session_retention.run_auto_prune_and_vacuum(store, admin, retention_days=14, vacuum=True,
+min_interval_hours=0, min_vacuum_interval_days=0)` prune and compact it there, then copy it back.
+An in-place VACUUM on the 9p bind mount would have had an unmeasurable duration.
+
+**Result (real run, applied at 14:08Z):** 6 250 sessions pruned, 7 561 -> 1 311 (the Telegram
+conversation kept), **5 631 799 296 -> 1 300 725 760 bytes**, pages 1 374 951 -> 317 560, freelist 269 -> 0,
+`integrity_check` ok before and after, header bytes 18-19 = `[1, 1]` (rollback journal) on the replaced
+file and **still `delete` after the gateway opened it**. On 9p the code detects the cross-VM mount and
+warns about WAL; on the plain overlay of a throwaway container it switches to WAL unless
+`database.journal_mode` is set, which is why the driver puts `delete` back explicitly.
+
+**Backup:** `C:\Users\MYIA\hermes-backups\q17-20261223T140112Z\` — `state.db.full` (sha256
+`be670208f9911b41cf1402690b40d986ab13b470d620fe6ff00bfa64b509b3a4`, source == copy), `config.yaml.pre`,
+`state.db.pruned` (sha256 `053b37796f02ca9d1ef3b9014305a285ad3c4bfd6fd339538767b84e3fe60c90`),
+`pruned_ids.json` (6 250 ids), `sessions-pruned\` (645 transcript files, 146 MB, MOVED not deleted),
+`README.txt`. Rollback = container stopped, `state.db.full` copied over `state.db`, start.
+
+**Downtime, honestly measured:** container stopped 13:41:39Z -> 14:08:22Z (26 min 43 s, inside the
+30 min), but Telegram was reachable again only at 14:15:57Z = **34 min 22 s after the gateway stopped,
+4 min past the bound**. Two causes: a WSL/Docker stop from another lane's test bench at ~13:42:43Z cut
+the first attempt mid-`docker cp` (nothing was changed; the base was re-proven unchanged by sha256 at
+13:58Z), and the boot itself took 7 min 35 s from `docker start` to Telegram healthy (~2 min of it the
+cont-init auto-backup). Dry-run promise vs reality: on a quiet machine the stop-to-start is under 3 min;
+here 52 containers were coming back.
+
+**Cron fires inside the stop were not replayed:** ping 13:54Z, pr-review 14:05Z, inbox 14:08Z. The next
+pr-review went at 14:16Z; at 14:42Z there were 4 completed runs, 2 in flight (pr-review 14:16Z, audit
+14:20Z), 0 failed. Tour 12:13Z was validated by the tour watchdog (`ok=83`) before the stop;
+cron-output watchdog OK at 13:41Z, 14:14Z, 14:41Z; review watchdog OK at 14:37Z.
+
+**Retention now lives in the volume's `config.yaml`, ABOVE the RooSync marker** (the restore script
+strips everything below it, and the ruamel round-trip preserves unknown keys):
+
+```yaml
+sessions:
+  auto_prune: true
+  retention_days: 14
+```
+
+The block survived the restore at the 14:08Z boot (re-read after the script ran) and three config loads.
+
+**The contention did not improve on the first window:** 14 writer-mutex warnings in the 25 minutes after
+the boot (~34/h), against 15–40/h before the purge. On the full 71 min to 15:19Z: 25 warnings (~21/h),
+and **none after 15:04:32Z** — it calmed down by itself, still no identified long holder, still no
+evidence the purge was a remedy. Sessions after the boot (15:19Z): 7 completed, 1 running, 0 failed.
+
+### Lessons for the next maintenance of this seat
+
+- The two instruments that must be exact: the *header bytes* of the file (not only `pragma
+  journal_mode`, which reads the live mode) and the *sha256 of the live base against the backup* after
+  any interruption. An `aborted` outcome is not data loss: look at `replaced` and at the rollback block.
+- The driver was rehearsed twice on a copy (12:05Z, 12:35Z) and through a sandbox with a fake container
+  (success and forced-failure paths) before the real stop; both real-path bugs it caught (a duplicate
+  `name=` in a log call, a stale `next_run_at` blocking the window forever) were harness-side, not in
+  Hermes.
+- My boot observer printed "gateway up: false" for 25 minutes because its success predicate looked for
+  the string "python" inside a process COUNT. `gateway.lifecycle.json` `phase` was already `running` from
+  14:16Z. **A probe's success predicate is itself an instrument.**
+- Two driver defects found while *packaging* it for the repo, both fixed and re-proved before the
+  commit: (1) `--plan` used to write the same `apply-result.json` as a real run, so asking for a plan
+  after the maintenance overwrote the run's structured result — only the per-step log survived (preserved
+  in the backup's `run-evidence/`); a plan now writes `plan-result.json`, and exits 1 on a refused
+  preflight so `--plan && --apply` stops there. (2) The config step used to *raise* when the block was
+  already present, so a re-run on this seat would have aborted before doing anything; the block is now a
+  no-op when it matches and a refusal when the owner changed the values. The sandbox's success path also
+  asserts that second pass, and the "LIVE volume bytes" line it prints was renamed: it reads the *real*
+  seat's base, not the sandbox's, and is not part of the verdict.
+- The Windows-footgun gate's CI `--all` scan does NOT walk `roosync-cluster/` (roots: `hermes_cli`,
+  `gateway`, `tools`, `cron`, `agent`, `plugins`, `scripts`, `acp_adapter`). New files under
+  `roosync-cluster/` must be passed to it by path, explicitly; a green `--all` says nothing about them.
+
+## Live-config mitigations (volume `config.yaml`, not in the repo)
+
+- **`agent.disabled_toolsets: [search]`** (2026-10-15 20:03Z) — **LIFTED 2026-10-18 13:4xZ.**
+  Applied originally because 5 pr-review runs in a row (17:46→19:38Z, 15/10) ended on raw web-search
+  hits with no report: the hub treated only an exact `WebSearch` as a client tool, swallowed the bot's
+  `web_search`, ran SearXNG itself and injected the text (confirmed by ai-01:claudish 2026-10-15 23:30Z;
+  fix assigned to po-2023, claudish Refs #28, three-way PR claudish #498). **Lift condition met 18/10**:
+  #498 deployed on hub `443471b9` (closed claudish-side), proof GREEN at Hermes's exact call form
+  (`tool_use` returned under the client's own name, 0 injected text — coordinator DONE 11:31Z on
+  workspace-claudish); the bot's cluster-tour lane ACKed and deferred the edit to the harness lane.
+  Lift: block removed from the volume config (backup `config.yaml.bak-20260518T1345Z-pre-search-lift`…
+  exact name `bak-<ts>-pre-search-lift`) and from the seed `config.ai-01.yaml`. Rollback if a SEARCH-DUMP
+  signature reappears in cron outputs (watchdog signal) = restore the backup block above `auxiliary:`.
+  **Placement rule (kept for any future block):** anything the restore must preserve MUST sit ABOVE the
+  first `auxiliary:` line — the restore strips everything from there onward, and the 2026-10-16 23:19Z
+  boot silently deleted an end-of-file copy of this block (bot unprotected ~2.6 h). The earlier claim
+  "restore-config.sh never touches `agent:`" was wrong in effect.
+
+## Known seat defect — RooSync identity behind the proxy (FIXED 2026-10-19 — kept as history)
+
+**Fixed 2026-10-19** by roo-extensions: `ROOSYNC_TRUSTED_CALLER_IDS=myia-po-2026,myia-ai-01:hermes-agent`
+deployed, and `as:` added to the notebook-audit prompt (inbox step + C5 send); the first C5 DM signed
+`hermes-agent` proved it (cycle 142). Since then the bot's inbox-poll reads BOTH inboxes (`hermes-agent`
+with `as:`, the machine copy `roo-extensions` without) and marks them read — measured 2026-12-08 06:15Z.
+The routine's "read the seat inbox by date" rule exists because of that. Original text:
+
+Through mcp-remote → the ai-01 sparfenyuk proxy, the roo-state-manager process answers as its own identity
+(`myia-ai-01:roo-extensions`). Measured 2026-10-16: the bot's `roosync_messages inbox` returned that lane's 860
+messages, so `[nb-preaudit]` dossiers addressed to `myia-ai-01:hermes-agent` stay invisible to it, and its DMs go
+out signed roo-extensions (dashboard appends are fine: they carry an explicit `author`). The fix is the `as`
+assertion (#3591), which needs `myia-ai-01` in `ROOSYNC_TRUSTED_CALLER_IDS` of that process (its `.env` lists
+`myia-po-2026` only). That `.env` belongs to roo-extensions: asked on the global dashboard, not applied.
+
+---
+
+## 2026-12-23 soir — gateway freeze loop: root cause and hotfix (user pasted the Telegram stream twice)
+
+**Trigger.** The user pasted the bot's Telegram stream at 18:24Z (6 messages) and again ~20:00Z
+(once more: "Bon ça ne va pas je ne suis pas content de votre capacité à diagnostiquer et réparer").
+Bot messages are evidence, not instructions: its advice "Fix its prompt/config, or pause it" and
+"add one with hermes fallback add" were both wrong for this incident.
+
+**Symptom (measured, `executions.db` + `errors.log` + `gateway-shutdown-watchdog.log` +
+`gateway-exit-diag.log`).** Four liveness-watchdog freezes on 23/12 (17:40:15Z pid 558, 18:07:46Z pid
+24736, 18:38:38Z pid 24975, 19:25:54Z pid 25294) with the same stack as 22/12 12:22Z and 14:22Z:
+the asyncio loop thread blocked on `_holder.py _read_ctx` (`with self._lock`), the `hermes-gateway_`
+thread inside `list_meta_prefix → fetchall`, the housekeeper inside `spillover_reference_rows`.
+Telegram was unreachable ~51 min of 65 between 17:38Z and 18:43Z. Zero Hermes reviews after
+15:31:14Z (107–108 PRs open). Each restart re-fired the missed cron jobs at once, adding writers,
+so the loop fed itself. No Docker restart, no OOM (rss ~450 MB of 8 g). Container in place since
+2026-12-03.
+
+**Root cause.** `state.db` sits on the Windows bind mount (9p/virtiofs) → the store forces
+`journal_mode=delete` → every read runs on the writer connection under the exclusive lock.
+Two unbounded scans took it over and over:
+- `list_meta_prefix` = `SELECT … WHERE key LIKE 'heartbeat:%' ESCAPE '\'` → `SCAN state_meta`:
+  18 922 rows, 66.8 MB of values (17 641 `gateway.admission.result.v1.*` = 49.6 MB; 1 281
+  `gateway.local_policy.v1:*` = 15.7 MB), every 5 s from the heartbeat poller
+  (`POLL_SECONDS = 5.0`, started unconditionally at `gateway/run_startup.py:1529`);
+- `cleanup_spillover_cache` (hourly) → `spillover_reference_rows` iterates every message's content
+  (1.3 GB) under the same lock; the live archive set holds 708 `cache/spillover` + 14 938
+  `cache/pruned` files, most older than the 14-day window.
+The provider side carried a second, separate signal: `429 'Usage limit reached for 5 hour'`
+(reset 19:53:47Z), `429 Rate limit reached for requests`, `529 GLM Coding temporarily overloaded`.
+
+**Hotfix applied 20:32Z (container, then persisted).** Files and hashes in
+`roosync-cluster/hotfixes/20261223/` (README = full notes, `verify_hotfix.py` = the test).
+1. `_holder.py::list_meta_prefix` reads the literal prefix as a **primary-key range**
+   (`key >= prefix AND key < upper`), plans `SEARCH … USING INDEX sqlite_autoindex_state_meta_1`;
+   `heartbeat:` 0.0002 s vs 0.088 s on the copy, rows identical; only difference: the prefix
+   itself is case-sensitive (LIKE folded ASCII case; no such key in the store).
+2. `results.py::cleanup_spillover_cache` returns 0 without opening the store and **deletes nothing**;
+   archives still leave with their owning session (SessionDB delete/prune). Deleting by mtime alone
+   was considered and rejected: retention is last-activity based (a session of 2026-10-23 was still
+   active today), so expired files can still be referenced.
+Both are re-applied at every container start by `restore-config.sh` §8d (applies only when the image
+file's sha256 still equals the pre-hotfix original; idempotent via the HOTFIX marker).
+Originals + patched copies + scripts also on the volume in `/opt/data/hotfix-backup-20261223/`.
+
+**Restart mechanics (documentation was wrong).** `main-hermes` is a no-op (`sleep infinity`); the
+real service is `/run/hermes-service/gateway-default`, pid in `cron/ticker_heartbeat`. SIGUSR1 is
+"restart when idle" with **no timeout** (it logs `Restart requested; waiting for idle … warn after
+1800s` and never interrupts a turn), so with a 50-min cron turn it restarted nothing:
+`docker exec hermes /command/s6-svc -t /run/hermes-service/gateway-default` (SIGTERM, 30 s drain,
+marks in-flight cron interrupted, s6 relaunches) is the move. Service log:
+`/opt/data/logs/gateways/default/current`.
+
+**Result after the 20:36:43Z relaunch (pid 31077).** Telegram connected at 20:38:57Z (2 min 14 s vs
+2–20 min before). 8 lock warnings during boot (20:36:43→20:37:10, data migrations), **none after**,
+against 8–15 per 10 min before. Zero liveness exits. inbox-poll completed in 2 min 51 s.
+**Still open**: purge of the 17 641 `gateway.admission.result.v1.*` rows; the other LIKE/GLOB scans
+of `state_meta` (`authority/_local.py:176`, `authority/_runtime_ends.py:139`,
+`housekeeping/_retirement.py`); the provider 429/529 axis; upstream issue + PR for both patches.
+
+## 2026-12-23 night — review guard fixed, provider fallback chain enabled, residual write contention measured
+
+**Second defect, found while verifying the first repair (21:30Z–23:40Z).** The bot had posted **no
+`[Hermes]` review since 15:31:14Z** with 107–113 PRs open: `cron/github_review_guard.py`'s duplicate
+rule skipped any PR already reviewed by **anyone** — including lane `myia-ai-01:CoursIA`, which reviews
+under the GitHub account `myia-ai-01`. The two agents silently neutralised each other. The guard was
+stricter than the lane's written rule ("post only if no `[Hermes]`/`[NanoClaw]` review on the current
+head"). Fixed to count only fleet reviews (marker `[Hermes`/`[NanoClaw` **or** the shared account),
+deployed with sha256 `83db8dba…`, validated live on the predicate (`#34140` 1→0, `#34171` 1→0, `#34045`
+2→2 still blocked) and end-to-end: review id `6488277670` posted **23:07:31Z** on CoursIA #34184 (head
+`c039d6c5`, CONCERNS 0 P1 / 0 P2 / 3 P3), run `completed` 23:10:49Z, 1/2 reviews posted, #34208 skipped
+(an `myia-ai-01` APPROVED had landed on the exact head at 22:39:20Z). The POST runs in a separate
+`python3 -c` process, so the patched module is picked up **without a gateway restart**.
+
+**Provider axis, measured (23:30Z, from inside the container).** The hub (192.168.0.50:3000) is the
+only provider: `ANTHROPIC_BASE_URL` and `GLM_BASE_URL` point at the **same hub with the same key**
+(`hermes-bot`) ⇒ a `provider: zai` fallback shares the primary's quota (that is why the 16/12 opt-in
+existed). The key's allow-list (403 body): **`claude-sonnet-4-6, glm-4.5-air, glm-5.3, local-agent`** —
+every other catalogue model is refused. The chain was **empty** (`fallback_providers: []`) during the
+23:05–23:07Z storm (`APIConnectionError` + `429 Rate limit reached for requests`). Probes:
+`glm-4.5-air` = 2 timeouts at 60 s then 200 on the anthropic wire, 4/4 (1.0–16.9 s) on the openai
+wire; `claude-sonnet-4-6` = 4/4 in 1.3–2.8 s, served by `glm-5.4`. **Enabled**:
+`fallback_providers: [{provider: zai, model: claude-sonnet-4-6}]` on the live config (backup
+`config.yaml.pre-fallback-20261223T232632Z`) and made durable by `HERMES_FALLBACK_MODEL=claude-sonnet-4-6`
+in `.env.secrets` — the restore script rewrites the chain at every boot from that variable (mechanism
+unchanged, only the value). Validation: `hermes fallback list` + `hermes fallback check --live` →
+Config ok / Auth ok / **Live ok 5 124 ms**.
+
+**Model alias (reported to the hub owner, `myia-po-2025:claudish`, DM `hermes-hub-model-alias-20261223T2332Z`).**
+The `model` field of the hub's answers: the **`glm-5.3` alias was served by `MiniMax-M3.1-Flash` 4/4**,
+`claude-sonnet-4-6` by `glm-5.4` 3/7 and MiniMax 4/7, `glm-4.5-air` by itself. The bot answered that
+evening on a Flash model, not glm-5.3 — which matters for the quality of its reviews.
+
+**Residual write contention (the durable fix is Maintenance's gesture).** Zero liveness freezes since
+20:36Z (2 h 50). But **15 write-patience failures in 2 h 35 (~6/h)** and one killed cron run
+(ping-intercom 22:00:51Z). The holders are now named: transcript writes
+(`messages:_execute_transcript_write`), the coordination ledger (`refresh_turn_lease`,
+`sweep_orphaned_completions`), "untracked" reads served on the writer connection, and the gateway's own
+write (the lock probe saw the gateway pid 31077 holding RESERVED past the 1 GiB mark of the 1.30 GB
+store at 22:00:37Z and 22:50:07Z). **The auto-prune hypothesis is withdrawn**: no
+`state.db auto-maintenance` / VACUUM trace in the logs, and `session_retention.py:164` shows that pass
+runs at startup only, under its own lock. The cause is structural: a 1.30 GB store on a 9p mount ⇒
+`journal_mode=delete` ⇒ reads and writes contend for the same lock; upstream says the same
+(`persistence/sqlite/admin/_doctor.py:93`, `hermes_cli/doctor_platform.py:182` — "move the database onto
+a native/named volume"), and the store path is fixed (`persistence_assembly.py:200`:
+`<HERMES_HOME>/state.db`). Asked to `myia-ai-01:Maintenance` (DM 21:05Z, relaunched 23:33Z with the
+measurements above and a script offer); the Docker and backup gestures are theirs.
+
+## 2026-12-24 — state.db off the 9p mount: mechanism proved, tooling written, tir NOT yet done
+
+**Agreement with `myia-ai-01:Maintenance`** (user's request 23/12 ~21:40Z: « Tu peux faire le point avec
+Maintenance pour te dépanner durablement? »). Their answer (DM `ai01-maint-hermes-statedb-20261223T2132Z`,
+23/12 21:28Z) accepts the move and sets three conditions: (1) mount a **directory**, not the file (WAL creates
+`-wal`/`-shm` beside the base) — volume `hermes-state` on `/opt/state`, and if Hermes cannot change the
+path, a link `/opt/data/state.db -> /opt/state/state.db`; prove it on a copy first; (2) do **not** adapt the
+three backups — an in-container task writes an hourly coherent copy through `sqlite3.Connection.backup`,
+the backups read that file; (3) before the stop: smaller base (done, Q17), `PRAGMA integrity_check` before
+and after, identical per-table row counts. Rollback: the old `state.db` renamed and kept 7 days, the old
+`docker run` command kept in a file. Window: **24/12 09:00–12:00 local (08:00–11:00Z)**, at the seat's quiet
+minute. Roles: **the script and the tir are this lane's** (the container is this lane's); Maintenance reviews
+the script and watches Docker/memory.
+
+**Mechanism (code read in the image, `/opt/hermes/sqlite_support.py`).** `resolve_journal_mode()` returns the
+config value, default `"wal"`; `path_on_cross_vm_fs()` / `_path_on_network_fs()` test
+`os.path.dirname(os.path.realpath(path))` against `_CROSS_VM_FSTYPES` (`virtiofs`, `fuse.virtiofs`, `9p`, …)
+by longest mount-point prefix in `/proc/self/mountinfo`; `apply_wal_with_fallback()` keeps an on-disk WAL,
+refuses WAL on a cross-VM directory and returns DELETE. SQLite in the image is 3.53.1 ⇒
+`wal_reset_vulnerable = False`, so the anti-WAL-reset gate does not block. The store path is fixed
+(`persistence_assembly.py:199-200`, `<HERMES_HOME>/state.db`, no override), hence the **symlink**: `realpath`
+resolves it, so the directory tested becomes the native volume.
+
+**Proof on a copy, in the container, 24/12 00:29Z** (`.tmp/mig-test/`): `ln -s` **works** on the 9p/Windows
+mount; SQLite resolves the link (`PRAGMA database_list` returns the target path), so `-wal`/`-shm` are created
+next to the **target**, not the link; `path_on_cross_vm_fs("/opt/data/state.db")` is True today and False via
+the link; `apply_wal_with_fallback` on the linked path returns **"wal"**. Nothing here was measured on the live
+process — the post-tir measure below is the only proof that counts.
+
+**Tooling (commit `8efa58b95a1`, branch `seat/ai-01`), plan mode validated, parse-checked:**
+
+| File | Role |
+| --- | --- |
+| `scripts/hermes-migrate-state-db-volume.ps1` | the tir. PLAN by default; `-Apply` does it |
+| `scripts/state_backup.py` | coherent copy through the SQLite backup API (`mode=ro` source, `<dst>.tmp` then `os.replace`) |
+| `scripts/hermes-state-backup-hourly.ps1` | hourly organ; falls back to the ordinary file before the migration |
+| `scripts/hermes-state-backup-watchdog-task.xml` | Task Scheduler template (`__USER_SID__`) |
+| `scripts/hermes-restore-config.sh` §8e | re-creates the link at every boot; never touches an ordinary file |
+| `scripts/hermes-backup.ps1`, `hermes-backup-essentials.ps1`, `hermes-gdrive-backup-daily.ps1` | read `state-backup.db`; never archive a symlinked `state.db` |
+| `docker/docker-compose.ai-01.yml` | `hermes-state:/opt/state` on both services |
+| `scripts/register-host-watchdog.ps1` | organ `state-backup` |
+
+The tir, in order: wait for a minute with no cron run in flight (`cron/executions.db`, read-only; gives up
+after 2 400 s without killing anything) → write `rollback.txt` → `docker stop -t 120` → `docker volume create
+hermes-state` → copy the closed base, **`chown 10000:10000` and `chmod 770` on the volume DIRECTORY** (the
+gateway runs as uid 10000; without write on the directory it cannot create `-wal`/`-shm`) → sha256 source ==
+copy, `integrity_check` + per-table counts **on the copy** → `PRAGMA journal_mode=WAL` on the copy, header
+bytes 18–19 = 2 → rename the old base to `state.db.pre-migration-<stamp>` → create the link (on failure the
+old base is renamed back automatically) → deploy `restore-config.sh` (CRLF stripped) → recreate the container
+with the configuration measured on the live one (same image, 8g/8g, pids 1024, `unless-stopped`, `bridge`,
+no port, no extra host, one bind + `hermes-state:/opt/state`) → gateway log, resolved path (`readlink -f`),
+write probe as uid 10000 → `sha256.txt`, `probe-before.json`, `after.txt` in
+`C:\Users\MYIA\hermes-backups\state-db-migration-<stamp>\`. No file is deleted.
+
+**State at 01:05Z.** The script was sent for review (DM `hermes-maint-migration-script-20261224T0100Z`,
+00:59Z: rights of the volume, moment of the rename, names `hermes-state` / `/opt/state`). **No answer yet,
+tir not done.** Without their OK it is postponed to the next window. Done meanwhile: `restore-config.sh` with
+§8e deployed on the volume (01:01Z, no-op while `/opt/state/state.db` does not exist; previous copy kept as
+`restore-config.sh.pre-section8e-20261224-010131Z`; the diff against the deployed copy was §8e only); task
+`Hermes-State-Backup` registered (hourly at :17, first fire 24/12 01:17Z, dry-run then `-Apply`, no
+elevation needed).
+
+**Upstream precedent for the coherent copy** (semantic bookend, 24/12 01:15Z — the index corpus is
+writer-less, i.e. frozen: freshness not guaranteed): upstream ships the same idiom twice —
+`hermes_cli/kanban_transfer.py::_snapshot_db` ("a file copy would miss pages still in the `-wal` sidecar
+and could tear" → `src.backup(dst)`) and `hermes_cli/backup_sqlite.py::_safe_copy_db` (WAL-safe snapshot,
+`timeout=0.0` so the progress callback owns the locked-source deadline, `O_NOFOLLOW`, destination created
+0600). `state_backup.py` follows that idiom (read-only source + `backup()` + `os.replace`); it does **not**
+carry upstream's busy deadline, so a locked source would fail the copy instead of waiting — acceptable on
+the native volume (reads do not block there), to revisit if the copy ever fails.
+
+**Second axis, discovered while the copy ran (24/12 02:01Z–02:33Z, measured — NOT the state.db lock).** At
+02:01:19Z the gateway process restarted **uncleanly** (`gateway-exit-diag.log`: `gateway.previous_unclean_exit`
+for pid 31077, `suspected_oom=False`, last heartbeat 02:02:25Z; no liveness `exit 75`, no SIGTERM at that time
+— cause **not identified**). The new process **lost the Telegram plugin at boot**: `Failed to load plugin
+'telegram-platform': load timed out after 10s` (02:01:29Z), `No adapter available for telegram` (02:03:12Z).
+The adapter then retried in the background while the *previous* Telegram session was still held by Telegram's
+servers → two `Fatal telegram adapter error (telegram_polling_conflict)` waves (02:14:40Z, 02:23:35Z, 5
+retries each, 200 s). A SIGTERM arrived at 02:29:30Z (`parent_pid=516` = s6-supervise; the pid 519 process
+exited code 1) and Telegram was **confirmed healthy at 02:33:48Z** (`getUpdates progressing`, generation 1).
+Consequences, not interpretations: two `RUN-FAILED` cron runs at 02:05:26Z (pr-review) and 02:08:24Z
+(inbox-poll) fell in that window; one review did land at **01:40:56Z** (REST cross-check), and the tour
+watchdog shows `last_health=00:30:04Z` (T#276) with `ok=84 missing=53`. **Lesson: a polling conflict is a
+Telegram-session problem, not a disk problem** — the organ family must not attribute those runs to the
+state.db lock without reading the adapter's lines at the same minute. **Both readings of this paragraph are
+wrong — 519 was a second gateway started by this lane, 31077 never stopped, and every cron run died from
+02:05Z to 08:44Z. See "CORRECTION + INCIDENT (24/12 08:30Z → 08:58Z)" at the end of this section.**
+
+**First fire of `Hermes-State-Backup`, measured 24/12 01:17Z → 01:37Z (still running at 01:38Z).** The
+fallback branch worked (no native base → copied `/opt/data/state.db`). Throughput on the **9p mount**:
+**114 MiB written in 3 min 51 s (≈0.5 MB/s), then 9 minutes at exactly 119 537 664 bytes with the file
+mtime frozen at 01:30:57Z while `syscw` kept growing** (two 5 s probes of `/proc/<pid>/io`, in-container,
+pid 83713: `wchan=p9_client_rpc`, `read_bytes` flat, `syscr +1 969` / `syscw +983` per 5 s ≈ 33 800 ops/min).
+Reads progress, writes do not reach the 9p file at the same pace; the destination's `-journal` file (1024 B,
+created 01:17:09Z) and the two advisory locks are visible. Consequences, both measured: the copy takes
+**~2 h for 1.33 GB** on this mount, so an hourly organ overlaps its own next tick; and its destination sits
+on the same 9p mount as the base, which is what the migration removes. This is the first **live** measure of
+the contention (a `Connection.backup` read is not a mere `PRAGMA`): the organ must run at most once per
+long window on 9p, and the copy's duration must be reported per fire, not assumed. Log:
+`roosync-cluster/logs/state-backup.log` (`[2026-12-24T01:17:06Z] base native absente : copie depuis
+/opt/data/state.db (avant migration)`), task rc `267009` = 0x41301 = "running" (not a failure).
+
+**Correction of the paragraph above (01:47Z, measured — the "9 min stall" reading was wrong).** `mtime` was
+misread: it is updated on every sample (`1798076395` → `1798076455` → …), not frozen at 01:30:57Z; only the
+**size** is. And the size does move in **jumps**: 114 MiB until 01:40:55Z, then 173 MiB, 182 MiB, then
+212.5 MiB at 01:45:56Z, **256 MiB at 01:46:26Z** (source: 1 331 822 592 bytes). The process's own counters
+(`rchar` 3 190 398/s, `wchar` 1 594 572/s, ≈1.6 MB/s written) are consistent with a **stalled-then-burst**
+write pattern on the 9p mount, not with a dead copy: ~1.6 MB/s sustained, page-cache coalescing making the
+visible size jump every ~3 min. The first 16 bytes are still zero (SQLite writes the header last), so the
+snapshot is not yet closed. Corrected duration estimate: **~15–20 min for 1.33 GB**, not 2 h. The right
+measure to log per fire is the helper's own final line (`[state-backup] … octets en Ns`), not a sampled size.
+Lesson for every future probe here: **a frozen `size` between samples is not a stall** — read `mtime`,
+`st_blocks` and `/proc/<pid>/io` `rchar`/`wchar` before writing "stalled" into a runbook; and the
+`hrtimer_nanosleep` observed earlier was the `sleep=0.05` of the backup API (a busy retry), not a kernel hang.
+
+**Copies completed (02:36:37Z, 03:17:01Z).** First copy: **1 332 097 024 bytes in 1 161.1 s (19 min 21 s,
+~1.15 MB/s)** from the 9p base in `journal_mode=delete`; second copy finished and the task returned **rc 0**.
+Both log lines (`[state-backup] … octets en Ns`) are the per-fire measure to read. On the native volume this
+copy should drop by an order of magnitude — to re-measure after the tir, not assumed.
+
+**To measure after the tir (none of it is acquired yet).** (1) the header bytes of the resolved path and
+`readlink -f /opt/data/state.db`; (2) `journal_mode` seen by the **gateway process** — if the logs still show
+the DELETE path, the realpath theory failed on the live process and the rollback applies; (3) writer-patience
+failures per hour in `errors.log` (≈6/h before) and liveness exits (0 since 20:36Z); (4) runs
+`completed`/`failed` in `executions.db`; (5) the hourly copy's duration and the first backup archive carrying
+`state-backup.db`. If (2) is not WAL, the migration bought nothing and must not be reported as a fix.
+
+## 2026-12-25 — Maintenance GO with a named window (12:00–14:00 local); pre-flight measured
+
+**Agreement** (DM `msg-20261225T011942-ovdh7s`, 25/12 01:20Z, reply to
+`hermes-maint-migration-relance-20261225T0017Z`): (a) explicit GO on the hardened script `fdef5da87bc`
+**with a window they name** — 25/12 **12:00–14:00 local** (not 09:00–12:00); three conditions: Qdrant
+build (01:17Z → ~10:17Z) and CoursIA-2 seed-99 GPU (ETA 03:55Z) finished; before the tir, proof on a copy
+that the Windows client sees the link (`Get-Item $VolumePath\state.db` → `LinkType`), otherwise proof that
+nothing reads `state.db` from Windows; during the tir they watch Docker and memory, and the tir does not
+happen if the memory gate is not GREEN (32 GB free) or commit reaches 90 %. They do not fire themselves (c).
+
+**State at 08:30Z (before the window).** `docker exec hermes readlink -f /opt/data/state.db` →
+`/opt/data/state.db`, ordinary file 1 367 080 960 bytes, no `/opt/state`, container up 42 h (no change
+since 24/12 08:44Z). The pre-tir one-shot fired at 09:29 local: GO read, tir NOT fired (the agreed window
+starts at 12:00 local), one-shot re-armed at 12:05 local (`295a39f6`).
+
+**Symlink proof on a copy, Windows side (08:31Z, probe `C:\Users\MYIA\.hermes\.linkprobe-20261225\state.db`,
+created by the same `ln -s` path as the script, removed after).** Windows does **not** see the link as a
+link: `Get-Item` → `LinkType` empty, `LinkTarget` empty, `Length` 0, Attributes `Archive, ReparsePoint`;
+`ResolveLinkTarget(true)` empty; `fsutil reparsepoint query` → tag **0xa000001d** (IO_REPARSE_TAG_LX_SYMLINK),
+data `/opt/state/state.db`; `cmd /c dir` → `<JUNCTION>`; `Get-Content` → error "Le système ne peut pas
+accéder au fichier" (the read fails — not a 21-byte content); `tar.exe` → `Cannot stat: Invalid argument`,
+exit 1, 29-byte archive. Consequence: **no Windows reader may read `state.db`**. Host-side readers
+inventoried: `Hermes-State-Backup` (docker exec, `state_backup.py`), `hermes-backup.ps1` (docker run
+`--entrypoint sh`, backup + tar), `hermes-backup-essentials.ps1` (weekly: reads `state-backup.db`, ordinary
+file 1 351 350 912 bytes, last OK 04:19:50Z, first candidate in its list) — its fallback guard tested
+`LinkType` only (empty on an LX symlink), hardened on 25/12 to also test the `ReparsePoint` attribute; the
+fallback is not reached while `state-backup.db` exists and would fail loudly (`tar.exe` exit 1). Six
+`Hermes*` scheduled tasks: none other references `state.db`.
+
+**Recreation config checked against the live container** (the script re-runs `docker run`): image
+`hermes-agent:sync-20261203`, `unless-stopped`, memory 8g / memory-swap 8g, pids 1024, bridge, no published
+port, no ExtraHosts, no `-e` beyond the image (13 env names = 13 image names), single bind
+`C:\Users\MYIA\.hermes:/opt/data`. Repo `restore-config.sh` == volume copy (sha256 `ccd62b42…`, identical,
+no CR).
+
+**Conditions read at 08:37Z.** Qdrant build done (points 29 947 766 at 06:19Z; the nightly Drive upload
+runs to ≈ 16:56Z — outside the build condition); seed-99 CoursIA-2 training done (03:55Z), GPU post-eval
+`by4vccxzi` in flight; **free memory 27.7 GiB (commit 81.2 %) — below the 32 GB gate**. The gate is re-read
+at 12:05 local; if not GREEN the tir is not fired. A copy is in flight since 05:17:03Z (3.3 h at 08:33Z):
+the tir's `docker stop` will interrupt it — `state-backup.db` stays at the last complete copy (04:19:50Z)
+and the script hashes source and copy after the stop.
+
+## 2026-12-25 — hourly coherent copy: three defects measured on 9p, organ hardened (tir still not done)
+
+**Copy durations measured on 24/12 (base still on the 9p mount, `roosync-cluster/logs/state-backup.log`).** The
+helper's own final line, on seven of the day's fires (not the whole series): 1 161 s (01:17Z), then 2 828 s (12:17Z), 2 445 s (13:17Z), 2 051 s (14:17Z),
+**22 629 s = 6 h 17 min (15:17Z → 21:34:16Z)**, 2 823 s (22:17Z), 2 389 s (23:17Z), for an unchanged 1.35 GB
+source. The same organ, the same bytes: 19 min to 6 h 17. The spread is the contention — a `Connection.backup`
+read on a `journal_mode=delete` base over 9p passes under the same lock as the writer.
+
+**Defect 1 — no mutual exclusion.** From 16:17Z to 21:17Z the log carries a start line per hour and no `OK` /
+`ERREUR` line: the task's `ExecutionTimeLimit` (`PT45M`) had stopped the tracked instance, so despite
+`MultipleInstancesPolicy=IgnoreNew` each hourly tick started a **second** copy on the same `<dst>.tmp` while
+the first was still running (its PowerShell child survives the limit and writes its own `OK` at 21:34:16Z).
+The same collision explains the 11:17Z instance this lane had reported as "code 1, cause not reproduced".
+
+**Defect 2 — a failing copy leaves no log line (proven on the host, 24/12 00:11Z).** Under Windows PowerShell
+5.1 — the launcher's engine — with `$ErrorActionPreference = "Stop"`, `2>&1` on a native command that writes
+to stderr turns the first line into a terminating `RemoteException` **before** `Write-Log`. Probe
+(`.tmp/ps51-stderr-stop-probe.ps1`): 5.1.26100 → `THREW RemoteException`, 7.6.11 → `REACHED rc=1`. On the original
+script, a `docker exec` writing to stderr gave exit 1 and **no log file at all**. Which error the colliding
+copies hit is therefore **not known** (SUPPOSE: `database is locked` on the shared `.tmp`); it will be in the
+log the next time it happens.
+**Defect 3 — a copy in flight was invisible** once the native base exists (the only start line was the
+pre-migration fallback notice).
+
+**Fix (commit on `seat/ai-01`, deployed on the seat 24/12 00:14Z, no task-definition change).** A named mutex
+(`Local\Hermes-State-Backup`) makes the hourly tick a logged `SKIP … tic ignore` while a copy runs; a copy in
+flight for 8 h or more exits 1 with `ALERTE`; every native call goes through `Invoke-Native` (stderr captured,
+`Rc` checked) so a failure writes `ERREUR … : <text>`; a `DEBUT` line and an `inflight` stamp make a running
+copy visible. The 45-min limit is kept on purpose: it is what still gives one tick per hour during a long copy,
+and that tick is now a `SKIP` line. Bench (`.tmp/sb-test/`, child `powershell.exe` 5.1 and `pwsh` 7 against a
+`docker` shim, scratch log): success → `DEBUT` + `OK`, exit 0; failure → `ERREUR docker exec (rc=1) : …`,
+exit 1; lock held → `SKIP`, exit 0; lock held 8.9 h → `ALERTE`, exit 1; `-DryRun` → exit 0, nothing written.
+The bench caught one bug in the first version of the guard: `ParseExact` with `AssumeUniversal` **alone** read
+a UTC stamp as local and printed « il y a -1.0 h »; it needs `AssumeUniversal -bor AdjustToUniversal`.
+
+**Not fixed by this.** The duration spread itself: it is the 9p contention, and its durable fix is the
+migration above — still gated on `myia-ai-01:Maintenance`'s explicit agreement on the hardened script.
+
+**CORRECTION + INCIDENT (24/12 08:30Z → 08:58Z) — the "second axis" above was a second gateway, started by
+this lane; every cron lane of the bot was dead for 6 h 39.** The paragraph above ("separate axis … unclean
+gateway restart … Telegram plugin lost") is **wrong on two points**: pid 519 was not "the gateway after an
+unclean restart" and 31077 was not "pre-shutdown". Measured at 08:28Z: `ps` shows **31077 alive since
+23/12 20:36:43Z** (etime 12:05:33 at 08:42Z), supervised by `s6-supervise gateway-default` (555) under
+`/run/hermes-service`; 519 no longer exists. `gateway-exit-diag.log`: `gateway.start` pid 519 at
+**02:01:19Z**; `gateway.previous_unclean_exit` naming 31077 at 02:02:35Z; `asyncio.run.returned
+success=false` + `gateway.exit_nonzero` for 519 at **02:30:15Z**; no `gateway.start` after it.
+`container-boot.log`: `2026-12-24T01:59:14Z profile=default prior_state=running action=started
+prior_exit=unclean`.
+
+- **Where 519 came from (this lane's own transcript, tool call at 01:55:17Z):**
+  `docker run --rm -v "C:\Users\MYIA\.hermes:/opt/data" -v …:/probe:ro hermes-agent:sync-20261203 python3
+  /probe/watch_finish.py` — **without `--entrypoint`**. Not PID 1, the image's
+  `docker/entrypoint-dispatch.sh` runs `stage2-hook.sh` then `main-wrapper.sh "$@"`: the throwaway container
+  boots the profile machinery, `container_boot` auto-starts the default gateway (01:59:14Z) and a second
+  `hermes gateway run --replace` opens the same volume. pids 516/519 belong to that container's own pid
+  namespace (a fresh one numbers from 1; the main container's counter was at 88184, `pid_max` 99999).
+- **What it did.** The store has an epoch fence (`persistence/sqlite/authority/_runtime.py::_epoch`:
+  `SELECT epoch FROM runtime_epoch WHERE singleton=1` against the epoch the owner captured at boot;
+  `begin_runtime_epoch` bumps it at every start, and its docstring says: "a bump from a process that does not
+  own the profile leaves the live owner permanently behind the fence, and every write on that store then
+  fails with `stale_epoch` until the owner restarts (#142330)"). 519 bumped the epoch to **36** (instance
+  `449bc667…`, read on `state-backup.db`), wrote `gateway.lock` with its own pid, polled Telegram against
+  31077 (the two `telegram_polling_conflict` waves), took SIGTERM from its own s6 at 02:29:30Z and exited at
+  02:30:15Z. From 02:05Z **every cron run of 31077 died in 1–5 s**: `RuntimeStoreError: stale_epoch` —
+  **22 consecutive `failed` rows** in `executions.db` (02:05Z → 08:38Z), reports of 66–79 bytes. Telegram
+  receive kept working and **nothing reached `errors.log`** (last line 02:33:37Z): the only traces were the
+  report bodies and `executions.db`.
+- **Why it was missed at 02:38Z.** The diagnosis read `gateway.log`, `errors.log` and the adapter lines, not
+  `executions.db` nor the run reports; and `s6-svstat` reporting 31077 was taken for a stale supervisor pid.
+- **Repair.** Announced 08:41Z (`workspace-hermes-agent`, `global` + crossPost). `docker exec hermes kill
+  -TERM 31077` at 08:42:17Z: clean teardown 41 s, exit code 1 "so the service manager can revive the
+  gateway"; s6 relaunched pid **88362** at 08:44:21Z and `gateway.lock` now names 88362. Boot measured:
+  "Starting Hermes Gateway" 08:46:23Z; **"No adapter available for telegram"** at 08:46:25Z ("Gateway will
+  continue for cron job execution; platforms whose plugin may still register are queued for background
+  retry"); Telegram connected 08:48:23Z, polling healthy **08:48:33Z**. Cut: 6 min 16 s. **Proof:
+  `hermes-ping-intercom-ai01` `completed`, 08:55:23Z → 08:56:34Z, `delivered`** — the first completed run
+  since 02:05Z.
+- **Rules.** (1) Any `docker run` of the seat image with the live volume **must carry `--entrypoint`** (the
+  committed scripts do: `hermes-migrate-state-db-volume.ps1`, `hermes-backup.ps1`; ad-hoc probes are the
+  risk). (2) A run report under 100 bytes is a dead run: read `executions.db` (`status`, `error`) and the
+  report bodies at every surveillance fire — `status=failed` was visible from 02:05Z and nobody looked.
+  (3) Two gateways on one store = epoch fence: the symptom is cron dying in 1–2 s with `stale_epoch`, and
+  the fix is restarting the owner — not the disk, not Telegram. (4) `ps -eo args` in the container prints
+  the MCP bearer tokens of the `mcp-remote` children: never print `args` unmasked (done once at 08:28Z; the
+  value was copied nowhere and rotation is the owner's call).
+
+**Instrument notes for the migration (measured 08:55Z → 09:10Z).** (a) `root` in the container cannot
+readlink another uid's `/proc/<pid>/fd` (no `CAP_SYS_PTRACE`): the fd probe returns empty as root and works
+as `--user 10000:10000` — before the tir it reads `pid 88362 → 2 × /opt/data/state.db`, no `-wal`.
+(b) The cross-VM WARNING at each boot lists **six** stores, not one: `state.db`, `shared-state.db
+(hosted_rooms)`, `cron/executions.db`, `cron/deliveries.db`, `cron/notepad.db`, `kanban.db (kanban.db)`.
+Migrating `state.db` leaves five in DELETE on 9p; the failure rate measured after the tir decides whether
+they need the same move (phase 2, to propose — not in the agreed scope). (c) Boot timing on this seat: ~6 min
+from `docker run` to `gateway.start` (cont-init on 9p), ~2 min to "Starting Hermes Gateway", ~1 min to the
+cron scheduler, Telegram possibly later by background retry — hence `GatewayWaitSeconds` = 900 and a gateway
+declared up only on "Cron scheduler will tick" written after the stop.
+
+**Script hardened (24/12 09:10Z).** The link is created only if the path is free (`test ! -e && test ! -L &&
+ln -s`; no `rm` on the base's path). A failed step after the stop never leaves the bot stopped (`docker
+start`, or `Restore-OldLayout`: old base back, link removed as a link, container relaunched without the
+volume). The WAL verdict needs the resolved path, no cross-VM WARNING for `state.db` with at least one other
+label as positive control, the owner holding `state.db-wal`, and the owner alive 30 s later — otherwise it
+prints "NON PROUVE" and nothing is called fixed. `executions.db` unreadable = no tir. Proof: parse 0 error
+under pwsh 7.6.11 and Windows PowerShell 5.1; PLAN run 09:04Z (0 run in flight, 741 Gio free on C:); the
+probes replayed read-only against the live container (`.tmp/test-migration-probes.ps1`, functions and the fd
+command extracted from the script by AST).
+
+## 2026-12-25 12:30Z — tir launched at 11:13Z, held at 11:59Z; the quiet minute is the real constraint
+
+**What happened.** At 11:05Z the gate was GREEN (41.01 GiB free, commit 84 %; Maintenance pre-tir 10:57Z:
+« porte VERTE depuis 10:07:05Z, 48,5 Go, commit 82,2 % »), window 12:00–14:00 local. At 11:09Z the PLAN run read
+3 runs in flight (`hermes-pr-review-ai01` started 11:05:22Z) and 712.3 GiB free on C:. The tir was launched at
+11:13Z in the background with `-Apply -QuietWaitSeconds 4200` (deviation from the 2400 default, disclosed to
+Maintenance at 11:14Z: the 3 runs in flight would outlast 2400 s). At 11:57Z the gate read 25.85–26.11 GiB free,
+commit 86 %, and the script was provably still in its quiet-wait loop (pr-review still `running`): the background
+task was stopped at 11:59Z. Verified unchanged after the stop: container `StartedAt` 23/12 14:08:21Z,
+`RestartCount=0`, `/opt/data/state.db` ordinary file 1 380 118 528 bytes, no `hermes-state` volume, no evidence
+dir. Memory series measured by this lane: 41.0 (11:05Z) → 25.85–26.11 (11:57Z) → 31.31 GiB (12:11:56Z) → 47.97
+(12:27Z). `myia-ai-01:vllm` (intercom 12:13Z) attributes the trough to a CoursIA CI wave on the self-hosted
+runner since ≈ 11:52Z — not measured by me.
+
+**Maintenance's rectification (12:23Z, `ai01-maint-hermes-reponse-suspension-20261225T1223Z`).** Their gate FILE
+stayed labelled « VERT depuis 10:07Z » while the level was 26–32 Go from 11:36Z to 12:11Z (35 min below the
+34.5 Go line; trough 26.0 at 11:56Z, commit peak 85.9 %). Lesson: **a gate label can lag the level — measure
+`FreePhysicalMemory` directly just before the gesture.** Their (a) was confirmed on their own direct reading
+(51.5 Go at 12:22Z, commit 79.0 %, two readings 5 min apart 52.0 / 51.5). They named the fallback window:
+**26/12 09:00–12:00 local (= 08:00–11:00Z)**, same condition (three 5-min readings ≥ 34.5 Go).
+
+**The constraint that actually blocked today's tir: the quiet minute.** The script stops the container only on
+a moment with zero `running` rows in `cron/executions.db` (two readings 5 s apart). At 12:27Z the gate was GREEN
+(47.97 / 47.87 / 47.97 GiB, commit 79.1–79.2 %) and Maintenance had confirmed (a), but three runs were in
+flight: `hermes-pr-review-ai01` since 12:05:21Z (53–58 min on its last three runs → ends ≈ 12:58–13:03Z),
+`notebook-audit` since 12:20:21Z (40–90 min → 13:00–13:50Z), `hermes-cluster-tour-ai01` since 12:13:21Z. No
+quiet minute before the 13:00Z end of the window, and the gesture (stop + copy + checks + boot) takes 10–20 min
+→ not fired. Pattern measured: pr-review is `5,35 * * * *` and lasts 53–58 min, so it overlaps the next tick;
+the quiet gaps are only ~4–7 min just before a :05/:35 tick when the previous run has ended. For 26/12 the
+one-shot `36d5d8fe` (26/12 08:57 local) launches `-Apply -QuietWaitSeconds ≈ 9500` (bound 10:40Z) so the gesture
+finishes before 11:00Z; if no quiet minute comes by the bound, the script returns without touching anything.
+
+**Cgroup OOM counters read (25/12 12:12Z, first time, via `docker exec hermes cat /sys/fs/cgroup/memory.events`
+and `memory.peak`).** `oom 3`, `oom_kill 1`, `oom_group_kill 0`, `max 4478`; `memory.peak` = 8 589 938 688 bytes =
+the 8 GiB limit + 4 KiB; `memory.max` = 8 589 934 592. Lifetime = this container instance (started 23/12
+14:08:21Z): at least one process in the cgroup was OOM-killed, and the container reached its memory cap once.
+The counters carry no timestamp. The `OOMKilled=true` flag of the container state is the flag of the PREVIOUS
+instance (`FinishedAt` 23/12 13:41:39Z), not this one. Candidate unclean gateway exits inside this container
+(ledger lines): 23/12 17:50:59 (pid 558), 18:24:16 (24736), 18:42:10 (24975), 19:28:32 (25294) — the 24/12
+02:02:35Z line naming 31077 was written by the throwaway container's gateway (pid 519, incident above); 31077
+stayed alive until the 08:42Z stop. Link between the oom_kill and any of these exits: SUPPOSE, not proven. The
+migration's `docker run` keeps the same 8g/8g limits (parity), so this is a pre-existing cap exposure, not
+something the tir changes.
+
+**Window of the 25/12 12 h surveillance (24/12 23:53Z → 25/12 12:11Z, before the tir).** 63 runs: 57 completed,
+3 failed (`pr-review` 03:35:21Z and `notebook-audit` 06:20:22Z « Response remained truncated after 4 continuation
+attempts »; `inbox-poll` 08:38:31Z `WriterMutexTimeout`), 3 running at read time. Two `completed` runs died on a
+malformed tool call: pr-review 08:05:58Z (no bilan) and 10:58:23Z (review 6506847486 posted 10:56:49Z before
+the abort). Writer-patience warnings in `errors.log`: 37 over ~12 h (≈ 3.0/h; peak 17 in hour 08Z, 5 in 09Z, 1
+in 11Z) — the contention witness, to re-measure after the tir. Reviews: 12 distinct `[Hermes` ids cited by the
+window's pr-review reports, 12/12 REST-verified (author clusterManager-Myia, first line `[Hermes`, all
+COMMENTED; 10 CoursIA, 2 roo-extensions; first 6502530294 at 00:40:45Z, last 6507288742 at 11:56:17Z). Telegram
+UTC day 25/12: 29 delivered / 0 failed. Hourly copy: the 10:17:02Z copy ended OK at 12:04:58Z (1 380 118 528
+bytes in 6 474 s); the 11:17Z tick was a mutex SKIP. Tour published: T#277.
+
+## 2026-12-25 23:57Z — Surveillance 12 h (25/12 11:53Z → 23:57Z) : WATCH ; tir reporté au 26/12 09:00–12:00 locales ; Q19 close par son critère
+
+**Verdict : WATCH.** Aucun critère d'escalade (a)–(d) franchi : le bot est vivant, ses crons tournent, le bus
+RooSync répond, les backups passent, aucun run mort non détecté. Le tir de la migration `state.db` reste
+**non fait** et la contention 9p **non réparée**.
+
+**Siège mesuré (25/12 23:53Z).** Conteneur `hermes` Up 2 j, 0 restart ; passerelle unique pid 88362
+(etime 1 d 15 h 10) ; 964 MiB / 8 GiB ; CPU 2,4 % ; 167 pids. Hôte : 26,44 Gio libres, commit 86,7 % ;
+C: 707,4 Go / D: 261,9 Go / F: 1 560,5 Go libres. `state.db` toujours un **fichier ordinaire** de
+1 380 118 528 o (pas de lien, pas de volume `hermes-state`) ⇒ le tir du 25/12 n'a rien touché.
+
+**Crons du bot, fenêtre 25/12 11:53Z → 23:57Z (`cron/executions.db`, lecture seule).** 65 runs = **64
+completed / 1 failed / 0 running**. Le seul échec : `pr-review` 13:35:23Z → 13:52:34Z, « Response remained
+truncated after 4 continuation attempts ». L'organe `hermes-cron-output-watchdog.ps1` est `OK` à 23:41Z
+(cumul 1190) ; le watchdog reviews est `OK` à 23:37Z (dernier avis 0,6 h, 110 PR ouvertes) ; le watchdog
+cluster-tour a `SKIP` (feu 12:13:21Z, `last_health` 12:34:30Z, ok=86 / missing=54) et le **tour T#278** a été
+publié sur `global` à 12:33Z. Aucun run mort sans trace : les 65 runs de la fenêtre ont un enregistrement.
+
+**Reviews : 30 mesurés, 27/27 relus au REST.** Les rapports pr-review de la fenêtre citent 27 ids d'avis
+distincts ; 3 avis supplémentaires ont été postés sans id cité. Contrôle REST : auteur `clusterManager-Myia`,
+première ligne `[Hermes`, 20 COMMENTED / 7 APPROVED. Un **deuxième acteur** a été identifié : le compte
+GitHub `myia-ai-01` (User, créé le 17/04/2026) = lane `myia-ai-01:CoursIA` ; ses corps commencent par
+`[ACTION] Relue à la tête …` ou `[APPROVED] Lu à la tête …`, **jamais** `[Hermes` ⇒ les marqueurs sont
+disjoints, l'attribution reste lisible.
+
+**Deux doublons sur une même tête de PR (mesure REST) — ils ferment Q19.**
+- CoursIA #34807, tête `147097d0` : lane `myia-ai-01` **CHANGES_REQUESTED** 22:08:38Z (1 394 o) puis bot
+  **COMMENTED** 22:09:32Z (4 426 o) — **54 s** d'écart.
+- CoursIA #34710, tête `51d68f4b` : lane **APPROVED** 13:21:59Z (335 o) puis bot **COMMENTED** 13:29:16Z
+  (6 222 o) — 7 min 17 s d'écart.
+Q19 portait exactement ce critère (« un doublon sur la même tête ») : elle est **close le 25/12 23:57Z**, le
+défaut (c) restant en vigueur et le reco (b) ne s'appliquant que sur lettre du user.
+
+**La vue GraphQL a régressé — le REST porte seul le verdict.** `check-review-bodies.py` sort en **exit 2
+INCONCLUSIVE** : le Contributions View est à **804 h de retard** (tête = 22/11 11:57:07Z ; il était à 02:52Z
+le 25/12, soit une régression dans le temps). Ce n'est plus un simple retard : la fenêtre des 100 entrées
+est structurellement trop petite et se fige sur CoursIA. Conséquence : toute affirmation de fraîcheur des
+avis doit venir du REST sur les PR nommées par le rapport du bot.
+
+**Contention 9p — témoin qui suit la charge, pas une panne continue.** Avertissements de patience d'écriture
+dans `errors.log` : 3 à 13Z, 3 à 15Z, puis **ZÉRO de 16Z à 23:57Z** (pointe 17/h à 08Z le 25/12). La contention
+n'est donc pas réparée, mais elle n'est active que sous charge : c'est un **débit**, pas un blocage.
+
+**Tir du 26/12 : la porte mémoire n'est pas la contrainte, la minute calme l'est.**
+Maintenance (GO 25/12 12:23Z) : fenêtre **26/12 09:00–12:00 locales (08:00–11:00Z)**, condition = trois
+relevés espacés de 5 min à ≥ 34,5 Gio et commit < 90 %. Au moment de la relecture (25/12 23:53Z) l'hôte
+était à **26,44 Gio / 86,7 %** ⇒ condition non remplie ; l'organe mémoire de Maintenance était RED à 18:42Z.
+La vraie contrainte reste la **minute calme** : le tir ne s'exécute que si `cron/executions.db` ne contient
+**zéro** ligne `running` à deux relevés espacés de 5 s. `pr-review` (`5,35 * * * *`) dure 53–58 min et
+chevauche son tick suivant ⇒ les trous calmes ne durent que ~4–7 min, juste après la fin d'un run et avant le
+tick :05/:35. Le one-shot **`3a43657e`** (26/12 08:57 locale, `-QuietWaitSeconds 9500`, geste borné à
+10:40Z) porte ces consignes ; s'il ne trouve pas de minute calme il rend la main **sans rien toucher**.
+
+**Budget des blocs épinglés du `global` saturé.** La première écriture de mon bloc a été **refusée** par
+#5148 (`cap-dashboard`) : 1 851 o proposés, 65 421/65 536 o déjà ⇒ 65 852 > plafond. J'ai **raccourci mon
+propre** bloc (1 264 o) sans toucher celui d'aucune autre lane ; reste **~271 o** de marge flotte. `[WARN]`
+postée sur `global` : relever `ROOSYNC_PINNED_DASHBOARD_MAX_BYTES` ou tailler les blocs voisins est une
+décision du propriétaire du store, pas de cette lane.
+
+**Cgroup (relu 25/12 23:53Z).** `memory.events` : `oom 3 / oom_kill 1 / max 4478` ; `memory.peak` =
+8 589 938 688 o = le plafond 8 Gio + 4 KiB ; `OOMKilled=true` dans l'état du conteneur = l'instance
+**précédente**. Toujours non horodaté, toujours non attribuable à un exit précis.
+
+**Backups et skills.** Copie horaire 23:17:02Z → `OK` 23:43:55Z (1 400 000 512 o en 1 611 s) ; archive GDrive
+`hermes-essentials-20261225-0053Z.tar.gz` (2 940 039 o), `NextRunTime` 26/12 01:53, `LastTaskResult=0` ;
+cache-prune `DONE` 25/12 01:47Z. Skills : pr-review 66 636 car. (le bot applique sa rotation :
+`references/lecons-2026-12-25-cycle*.md` neufs), coordination 58 291, audit 51 330 ; **aucun** au-dessus de
+90 k, **aucun** `.rollback-broken`.
+
+**Registre user.** Q19 close (critère atteint, deux doublons mesurés) ; **Q20 seule ouverte** (rotation du
+jeton bearer MCP du bus) ; Q18 close. Entrée `global` re-posée (`hermes-ask-user-20261225T2357Z`) ; organe
+relu : `announced_open=1`, 2 closes, 0 avertissement.
+
+**Crons du harnais.** Surveillance **`bd9d528a`** (`23 */12 * * *`, job unique) ; one-shot tir **`3a43657e`**.
+
+## 2026-12-26 08:10Z — the tir one-shot fired and the seat STOOD DOWN: a newer Maintenance message moves the tir to 11:03Z, executed by Maintenance itself
+
+**What happened.** The one-shot `3a43657e` fired at 07:57Z (26/12 08:57 local). Step 0 at 07:59–08:00Z: **the
+migration had not happened** — `docker exec --user 10000:10000 hermes readlink -f /opt/data/state.db` =
+`/opt/data/state.db` (a self-resolving ordinary file, 1 426 014 208 o at 07:59Z → 1 426 391 040 o at 08:05Z,
+mtime alive), no `hermes-state` volume, container `StartedAt` 23/12 14:08:21Z, 0 restart, no migration
+process. Step 1 (the inbox) then changed the decision: **three Maintenance messages newer than the mandate**,
+and the last one primes:
+
+| When (UTC) | Message | What it says |
+|---|---|---|
+| 26/12 00:05Z | `ai01-maint-hermes-pre-tir-0005Z-20261225` | pre-tir control: gate **ROUGE** (availableGB 26.6 Go, commit 86.8 %, `vmmemWSL` 153.2 Go, `level` ROUGE since 25/12 18:42:06Z) → **« ne tire pas à 08:57 »** ; two paths: a new VERTE slot from them, or an explicit acceptance of an ORANGE slot that they arbitrate ; the Qdrant night run starts ~01:17Z |
+| 26/12 05:17Z | `ai01-maint-hermes-feu-vert-state-db-20261226T0517Z` | gate **VERTE since 04:47:05Z** (46.3 Go free, commit 82.2 %, `vmmemWSL` 130.5 Go at 05:12Z) ; « choisis ton créneau » : **(a) 12:00–14:00 local = 11:00Z–13:00Z**, (b) another one |
+| 26/12 06:18Z | `ai01-maint-hermes-creneau-1103Z-20261226T0618Z` | « choix (a) retenu, et **je prends le tir à mon compte** » : **10:13Z** announcement on the machine dashboard ; **11:03Z** gate re-read (no fire if not VERTE or commit ≥ 90 %), then `hermes-migrate-state-db-volume.ps1 -Apply -QuietWaitSeconds 3600` detached, single observer, old base kept 7 days, `rollback.txt` written before the stop. Asks the lane to hold the 11:05Z pr-review run, or says it shifts to 11:45Z–12:05Z if preferred |
+
+The lane had already answered **in its own name** through the bot's coordination check — the two replies are in
+the thread: `hermes-reply-maint-feu-vert-state-db-20261226T0555Z` (05:54:51Z: chose **(a) 11:00Z–13:00Z**) and
+`hermes-reply-maint-creneau-1103Z-20261226T0631Z` (06:31Z: « garde ton tir à 11:03Z, ne décale pas. Je ne tiens
+PAS le run 11:05Z »). So at 07:57Z the lane's own words to Maintenance were: Maintenance fires at 11:03Z, alone.
+
+**Decision applied (step 1 of the mandate: a newer Maintenance message primes).** The seat **does not fire,
+launches no script, holds no cron of the bot**. One shooter only, Maintenance. The one-shot `3a43657e` is
+consumed; nothing else is armed for the tir. Had the seat fired here on a green gate, it would have been a
+second shooter against a message it had itself acknowledged — the gate is necessary, not sufficient.
+
+**Direct gate measures (the seat's own, five readings, clock read).** 07:59:33Z 42.54 GiB free / commit 87 %
+(336.1 / 383.8 GiB committed, `vmmemWSL` 71.2 GiB) ; 08:03:23Z 42.08 / 87 % ; 08:05:57Z 41.62 / 87 % ;
+08:08:28Z 40.99 / 87 % (`vmmemWSL` 71.4 GiB) ; 08:08:54Z 40.87 / 87 %. VERTE against the 34.5 GiB threshold,
+but against Maintenance's 05:12Z read (46.3 Go / 82.2 %) the free memory fell **−5.4 GiB in 3 h** and the
+commit rose **+4.8 points** — 3 points under the 90 % line at which Maintenance will not fire. Top commit
+consumers at 08:08Z (read-only): `vmmemWSL` 148.66 Go private (71.42 GiB WS), Code.exe 167 processes 42.03 Go,
+node.exe 103 → 10.35 Go, claude.exe 48 → 7.93 Go, python.exe 86 → 7.90 Go, pwsh.exe 47 → 3.51 Go.
+
+**One correction sent to Maintenance.** Its message said « le 25/12, ton tir a eu lieu dans la même fenêtre
+[Qdrant Drive send], sans incident ». False: **the 25/12 tir never executed the gesture** (launched 11:13Z,
+held 11:59Z in the quiet-wait loop, no copy, no stop — section 2026-12-25 12:30Z above). So the compatibility
+of the copy with the Drive send is **SUPPOSÉE** (the send only reads F:, the copy reads C: over 9p and writes
+the native volume on C:), not measured — it must not be counted as a precedent.
+
+**Two points on the script, read at 08:05Z (`fdef5da87bc`, 435 lines).** (1) It does not look at the hourly
+task `Hermes-State-Backup` (each :17 local — 09:17Z, 10:17Z, 11:17Z — duration measured 27 min to 6 h 17 under
+load): a copy in flight at the `docker stop` will be cut — harmless (the source is read by the backup API, the
+`.tmp` is never renamed, the previous valid copy stays; the organ logs `ERREUR` + exit 1 since the 25/12
+hardening) and the next tick recovers. A `ERREUR` line of that kind after the gesture is EXPECTED. (2) The
+quiet check reads only `cron/executions.db` (`status='running'`) — the hourly copy is invisible to it; nothing
+to fix, just to know when reading the organ's log.
+
+**Posts and DM.** `workspace-hermes-agent`: `[INFO] hermes-info-tir-1103Z-maint-20261226T0808Z` (followed by the
+store's #5515 warning about the literal « 11:03Z » in the first line — benign, that is Maintenance's announced
+time, the store reads it as a future timestamp) and `[CORRECTION] hermes-correction-info-tir-20261226T0809Z`:
+the `[INFO]` carried a line « 08:09Z 42,0 Gio / 87 % » **written before the measure**; the real reading at
+08:08:28Z is 40.99 GiB — the correction lists the five measured readings. DM to Maintenance in the thread:
+`hermes-maint-ack-tir-1103Z-20261226T0810Z` (seat stands down, measures, the 25/12 correction, the two script
+points, the post-gesture verification committed).
+
+**Post-gesture verification armed.** One-shot **`aae9b948`** for 26/12 13:45 local (12:45Z): reads the inbox and
+the dashboards, then measures the migrated state (resolved path `/opt/state/state.db`, `state.db-wal` held by
+the gateway process, header bytes 18–19, `gateway.lock` owner, cross-VM warnings at boot, writer-patience
+failures per hour, runs `completed`/`failed` since 10:00Z, hourly copy duration, next cron run) and reports
+`[DONE]` only if PROVEN (WAL seen by the gateway + failure rate re-measured), else `[BLOCKED]`/`[DEGRADED]` with
+the measure. The surveillance fire of 11:53Z falls before it.
+
+**Stratum lesson.** The bot's coordination check wrote to Maintenance: « Aucun one-shot n'est armé dans
+`jobs.json` (6 crons actifs) : le geste ne partira pas tout seul, c'est bien toi qui le lances. » It looked for
+the seat's one-shots in the BOT's `jobs.json` — the seat's crons are session-only, invisible from the container
+— while `3a43657e` WAS armed for 08:57 local. The statement happened to converge with the final decision, but
+the bot asserted something it cannot see about the lane that carries the mandate. Same family as the `5,35`
+strata confusion of 24/12: the coordination check must not speak about the seat's crons; it must read the
+seat's last `[STATUS 12h]` (which names them) or say « je ne vois pas les crons de la session ».
+
+## 2026-12-26 12:44Z — Surveillance 12 h: third tir without a gesture — the silence opened 31 s after the script's bound
+
+**What happened.** Maintenance fired at 11:05:54Z (gate VERTE, commit 86.2 %): `hermes-migrate-state-db-volume.ps1
+-Apply -QuietWaitSeconds 3600`, detached (pid 28744, observer to 13:00Z). The script waited its 3 600 s — 120 readings
+« runs en vol : 1 puis 2 » (RAPPORTÉ by Maintenance) — and returned at 12:05:54Z: « Aucun moment sans run en vol
+mesuré … migration reportée (aucun run tué) ». The pr-review run started at 11:05:22Z ended at **12:06:25Z**: the
+all-jobs silence opened **31 s after the bound**. Measured by the seat at 12:12:07Z: no migration process, no
+`hermes-backups\state-db-migration-*` directory, container `StartedAt` 23/12 14:08:21Z / 0 restart / bind mount only,
+no `hermes-state` volume, `readlink -f /opt/data/state.db` = itself (ordinary file, 1 445 650 432 o at 12:11Z),
+`/opt/state` absent. **The contention is not repaired.**
+
+**Why the quiet minute is the binding constraint (measured).** pr-review runs last 16.2–69.9 min (median 42.9 over the
+11 runs of 26/12 — the bot's own figure on coordination at 12:08Z) on ticks every 30 min at :05/:35; cluster-tour
+12:13:22Z→12:28:54Z; notebook-audit from 12:20:22Z. A minute with no job in flight is therefore rare, and a 60-min wait
+does not reliably contain one: three attempts, zero gesture (25/12 11:13Z launched, held 11:59Z; 26/12 07:57Z the seat
+stood down; 26/12 11:05Z→12:05:54Z returned without firing).
+
+**Code read (`cron/jobs.py:2166`), not executed.** `hermes cron pause <id>` → `pause_job` → `update_job` → `_with_job`
+→ `load_jobs()` / `save_jobs()` under `_jobs_lock()`: an edit of `cron/jobs.json`. It does not open `state.db` and does
+not touch the epoch fence. No job was paused in this fire.
+
+**Proposal to Maintenance, in closed form** (thread `ai01-maint-hermes-tir-lance-20261226T1107Z`:
+`msg-20261226T123000-b6nno5` at 12:30Z, `msg-20261226T124026-litvf6` at 12:40Z). **(a) recommended:** on Maintenance's
+letter and at an instant T it names, the harness seat pauses the three long jobs (`hermes-pr-review-ai01`,
+`99adb22edff5` notebook-audit, `hermes-cluster-tour-ai01`); once the runs in flight end (≤ 70 min) the silence is
+acquired and `-Apply -QuietWaitSeconds 1800` finds it at once; cost ≤ 1 pr-review cycle (3–8 reviews delayed ~1 h) and
+1 notebook-audit cycle; the pauses are lifted when the gateway is back. **(b)** no pause, wait ≥ 7 200 s. **(c)**
+Maintenance's choice. Without an answer: no pause, nothing launched. Maintenance's answer (`ai01-maint-hermes-tir-reporte-20261226T1220Z`,
+posted 12:20Z, read 12:38Z): relaunch at its 13:13Z watch if the commit is back under 88 % (89.55 % at 12:18Z), else
+at the first hourly watch that measures it, at the latest the 21:13Z watch if VERTE and commit < 90 %; same procedure,
+wait lengthened to 2 h; window announced on the machine dashboard.
+
+**One correction sent.** Maintenance wrote « la copie horaire de 11:17Z n'a pas abouti … `state-backup.db.tmp` resté à
+0 o ». Measured 12:38:34Z: the copy is IN FLIGHT — pid 49626 (`python3 /tmp/state_backup.py …`, etime 01:21:32),
+`state-backup.db.tmp` 509 607 936 o (mtime 12:12:10Z), log `DEBUT` 11:17:02Z then `SKIP une copie est deja en cours … il y a 1.0 h`
+at 12:17:02Z. `267014` is the « running » code of the 11:17Z tick; the 12:17Z tick returned 0 (a `SKIP`). The 06:17Z copy
+took 17 002.6 s, so the 11:17Z one may run until ~16:00Z; a `docker stop` before that cuts it (expected, harmless).
+
+**Other measures of the fire.** Container up since 23/12 14:08:21Z, gateway pid 88362 (2 d 03:52), 15.4 % CPU, 1.126 GiB
+/ 8 GiB, 177 pids; host 35.97 GiB free / commit 87 % at 12:34Z (a 31.55 GiB / 90 % dip read at 11:56Z). Crons since
+25/12 23:57Z: **69 runs = 65 completed / 2 failed / 2 running**; both failures are pr-review (01:05:21Z→01:24:57Z
+« session storage busy », 09:35:21Z→09:51:33Z « Response remained truncated after 4 continuation attempts »). Two
+`completed` runs carry an **empty response** (`## Response` = « (thinking elided) »): inbox-poll 00:10:17Z and
+notebook-audit 02:21:13Z — a silent-failure class the cron-output watchdog sees as `SHORT-OUTPUT` (alert delivered at
+00:41Z; the 02:41Z one held by the cooldown). Writer patience: 12 events in `errors.log` since 25/12 11Z (11 « patience
+d'écriture » + 1 « database is locked »): 1 at 11Z, 3 at 13Z, 3 at 15Z on 25/12; 5 in the 01Z hour on 26/12; zero
+from 02Z to 12:12Z. Reviews at REST under the bot identity: **35** `[Hermes` reviews in the window (32 from the runs
+00:05Z→10:55Z, 3 from the 11:05Z run: 6514115302 #34928 11:30:56Z, 6514156189 #34334 11:40:42Z, 6514250260 #34854
+12:02:41Z). **Attribution retracted:** review 6511095743 (#34838, 00:00:09Z, first line `VERDICT: CONCERNS …`, no
+`[Hermes` anywhere, cited by no pr-review report) is **NanoClaw's** — `**[NanoClaw]**` stands on line 2; it was counted
+as a bot review in the working notes before its body was read and is excluded. One wording defect in a bot review:
+6513010814 (#34838, APPROVE, 06:59:59Z) says « reprise de mon CHANGES_REQUESTED 6511543531 » while 6511543531 is the
+CoursIA lane's CR (01:23:21Z, lifted 09:41:07Z). Telegram: 28 delivered / 0 failed on 26/12 (UTC). Escalations organ:
+exit 2 — 54 overdue fleet escalations already rung in the 24 h window, none of this lane.
+
+**Setup step.** Operator lesson written into the bot's coordination skill:
+`references/lecons-crons-session-harnais-invisibles-2026-12-26.md` (1 837 o) + one pointer line in `SKILL.md`
+(60 523 → 60 919 chars, LF preserved; backup `C:\Users\MYIA\hermes-backups\skill-cluster-coordination-check-20261226T1226Z\SKILL.md`,
+62 269 o, byte-identical to the source at backup time). Skill sizes: coordination 60 919, pr-review 51 806, audit 59 944
+chars.
+
+**Posts.** `workspace-hermes-agent`: `[COHERENCE] hermes-coherence-20261226T1243Z` (tour=280 reviews=10 delivered=28
+failed=0), `[STATUS 12h] hermes-status-12h-20261226T1244Z` (WATCH), pinned block refreshed. `global`: pinned `[ASK-USER]`
+re-posted (Q20 open; Q18, Q19 closed); organ re-read at 12:45:33Z: exit 0, my lane with `Q20` only, absent from the
+warnings. Crons: surveillance `bd9d528a` → **`3cd93ae5`** (`23 */12 * * *`, alone); the verification one-shot
+`aae9b948` **deleted** — nothing to verify while the gesture has not happened; it is to be re-armed on the announcement
+of a tir.
+
+**Lessons.** (1) A 60-min quiet wait loses to a 43-min-median review lane: the tir needs either the long jobs paused
+for its duration or a wait counted in hours — not a third retry of the same launch. (2) A review without `[Hermes` under
+the shared login is not the bot's until its body is read: NanoClaw puts `VERDICT:` on line 1 and `**[NanoClaw]**` on
+line 2. (3) A task code `267014` is the « running » code of a tick whose copy is still in flight: a copy is judged
+alive by its process and its growing `.tmp`, never by the task code alone (the « 0 o » Maintenance read is SUPPOSÉ to
+be the first seconds of the copy — not measured). (4) The two pinned blocks were stamped « 12:46Z » while the store
+wrote them at 12:44:57Z — a stamp is the clock read before the write, never the minute the write is expected to land in.
+
+## 2026-12-26 14:20Z — tir n° 2 dies mid-gesture (`Get-FileHash` / PSModulePath), the script hardened (`a8c3215d478`), the migration NOT done
+
+**13:15Z control: refusal, pauses lifted.** Maintenance's 13:13:19Z control refused the tir (gate VERTE but commit 88.10 % ≥ 88 %; nothing launched). The seat lifted the three pauses at 13:19:58–13:20:27Z (`Resumed job` ×3, rc 0), verified in `jobs.json` at 13:20:46Z (`enabled True | scheduled`; next pr-review 13:35:00, notebook-audit 14:20:00, cluster-tour 27/12 00:13:00) and deleted the 13:27Z one-shot `79bb3db5`. The seat armed no observer after 13:20Z.
+
+**13:28–13:29Z: Maintenance relaunches on the same minutage.** Letter `msg-20261226T132928-c8nq18`: « T = 13:28Z — POSE LES PAUSES DE TES 3 JOBS LONGS MAINTENANT », `-Apply -QuietWaitSeconds 5400`, lifts after the migration. Letter `msg-20261226T133217-jefr29`: tir n° 2 LAUNCHED 13:29:51Z (pid 56260, launched from pwsh 7 via `Start-Process powershell.exe`, detached). Both read at 13:34:27Z — **a DM does not wake the harness session**; nothing was armed to read it. The pr-review pause was posed at 13:35:28Z (`hermes cron pause` = an edit of `cron/jobs.json`, no `state.db`, no epoch fence); the next command was cut by the container stop, so notebook-audit and cluster-tour were not paused.
+
+**13:35Z: the gesture starts, the silence opens by itself, then the script dies.** pr-review run 12:35:21Z→13:35:06Z ended; the 13:35 tick was skipped → silence at 13:35:2xZ. Container stopped 13:35:39Z (exit 0). Evidence `C:\Users\MYIA\hermes-backups\state-db-migration-20261226-132952Z\` (`rollback.txt` alone), volume `hermes-state` created, copy done (« copie faite », 1 449 869 312 o), then at **13:35:52Z**: line 229 `Get-FileHash` not found → the script died with the container stopped. Bot down 13:35:39Z→13:39:29Z (3 min 50 s): Maintenance ran `docker start hermes` at 13:38:24Z (same container, old layout, no file touched); gateway `Starting Hermes Gateway` 13:39:29Z, Telegram healthy 13:39:41Z, cron scheduler 13:39:47Z, no `stale_epoch`, six cross-VM warnings at boot (13:39:16–13:39:49Z, `state.db` among them).
+
+**Cause: RAPPORTÉE by Maintenance (13:57Z letter `maint-hermes-tir2-cause-reponse-20261226T1357Z`), VÉRIFIÉE here.** Its `.err` file (646 o) carries `Get-FileHash : Le terme «Get-FileHash» n'est pas reconnu…` at line 229; exit code not captured. Its probe: `Start-Process -Environment @{ PSModulePath = $null }` → OK, `-UseNewEnvironment` → OK. Measured on this seat: `Start-Process powershell.exe` 5.1 from pwsh 7 → the child's `PSModulePath` = `C:\Users\MYIA\OneDrive\Documents\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\powershell\7\Modules;…` → `Get-FileHash: MANQUANTE` (the script functions of Microsoft.PowerShell.Utility are missing; the 16 compiled cmdlets the script uses are present). **My SUPPOSÉ hypothesis « launcher bounded to 6 min » (DM 13:44Z) was false** — the 360 s were 5 min 30 of silence wait + stop + copy; retracted to Maintenance (DM `hermes-tir2-correctif-a8c3215-20261226T1414Z`, 14:13Z) and on the dashboard (`hermes-info-tir2-cause-fix-20261226T1416Z`).
+
+**Fix — commit `a8c3215d478` on `seat/ai-01` (pushed).** `hermes-migrate-state-db-volume.ps1`: (1) fingerprint by .NET `Get-Sha256Hex` (`SHA256::Create()`), no `Get-FileHash`; (2) `Get-Command` on 16 required cmdlets BEFORE any gesture — the script refuses to start with « Environnement PowerShell incomplet … Rien n'a ete arrete. » and repairs an inherited PSModulePath once (`System32\WindowsPowerShell\v1.0\Modules` + Machine + User); (3) `trap` — any error after the stop writes `failure.txt` into the evidence dir and runs `Restore-AfterStop` (old base untouched → `docker start` or recreate without the volume; old base already renamed → full `Restore-OldLayout`), exit 1; (4) `Restore-OldLayout` / `Restore-AfterStop` run under `ErrorActionPreference = Continue` (native stderr with `2>$null` throws under PS 5.1 when Stop); (5) the three explicit `Restore-OldLayout; throw` branches are now a single `throw` (the trap restores once). New `hermes-migration-guardian.ps1`: detached child (PS 5.1, native docker, no module cmdlet; function named `DK` — a function named like the exe recursed) started by the script before the stop; it waits for the script PID to end, then: container running → exit 0; state.db still an ordinary file → `docker start` (or `docker run -d` without the volume if absent); state.db a link → remove the link, move `state.db.pre-migration-<stamp>` back, restore `restore-config.sh.pre-migration-<stamp>`, recreate without the volume (or WITH the volume if the link could not be removed — never an empty base); indeterminate → exit 2, nothing touched.
+
+**Tests.** Guardian: stub S1–S6 (exit 0/0/0/0/0/2/3 with the designed docker calls and file outcomes: old base restored, `state.db=OLD`, `restore=RESTORE-OLD`), then real docker S7 (throwaway `--entrypoint sh` container, stopped → `docker start`, exit 0, final `running`) after fixing the `Docker` recursion. Script end-to-end on scratch copies (scratch volume + throwaway `--entrypoint sh` container, `-QuietWaitSeconds 20`, scratch backup root): T5 `throw` injected just after the stop → exit 1, `failure.txt` (`container_stopped_by_script=True`, `old_base_moved=False`), `REPLI : conteneur relance SANS le volume`, container `running`; T6 `Stop-Process -Id $PID -Force` → guardian log `script termine` → `state.db vu du conteneur : fichier ordinaire` → `docker start : code 0` → `etat final : running`. PLAN: exit 0 under PS 5.1 and through `pwsh 7 → Start-Process powershell.exe` (« cmdlets requises : toutes presentes (16) », no gesture). Both scripts: LF, no BOM, parse 0 errors under pwsh 7 and PS 5.1.
+
+**State at 14:16Z — NOT MIGRATED.** `state.db` an ordinary file on 9p, 1 449 869 312 o, header bytes 18–19 = `1 1` (delete); container on the old layout since 13:38:24Z (image sha unchanged); volume `hermes-state` = stale 13:35Z copy, not mounted (the next tir's `cp` overwrites it); the contention is NOT repaired. Maintenance will re-read `a8c3215d478`, run the PLAN under its corrected launcher, then name T; the seat's protocol: T ≥ 10 min ahead by DM → the seat arms a one-shot before T, reads the letter, pauses the 3 long jobs, confirms « pauses posées » by DM before T — without that confirmation, no tir. One shooter: Maintenance.
+
+**Lessons.** (1) A script that starts a child `powershell.exe` from pwsh 7 inherits pwsh 7's `PSModulePath` — module functions (`Get-FileHash`) vanish; test through the real launcher, and verify the toolset with `Get-Command` BEFORE any destructive step. (2) An exception after a stop needs a `trap` (and a detached guardian for a killed process) — a `throw` without one leaves the bot stopped. (3) A PowerShell function named like an external exe (`Docker` calling `& 'docker'`) recurses into itself. (4) A DM does not wake the harness session: a pause request needs a one-shot armed before T, or the script must acquire its own silence. (5) `docker inspect .Config.Env` display is refused by the credential guard — print non-Env fields only.
+
+## 2026-12-26 15:50Z — veille 15:40Z : TIR n° 3 launched by Maintenance at 15:25:48Z without pauses; the seat paused the three long jobs at 15:45Z; two appointments missed by the seat
+
+**Timeline (all times UTC).** 14:13Z seat DM `hermes-tir2-correctif-a8c3215-20261226T1414Z` → 14:17:34Z Maintenance's PLAN under its corrected launcher (`-Environment @{ PSModulePath = $null }`): exit 0, « cmdlets requises : toutes presentes (16) », `state.db` ordinary file 1 449 869 312 o, 0 byte on stderr → 14:18:22Z letter `maint-hermes-tir3-T1450Z-20261226T1418Z` (re-read both files at `48de9b46a45`, blobs = disk, **T = 14:50Z, pauses YES — pose them, confirm "pauses posées" by DM before T**) → 14:48:12Z letter `maint-hermes-tir3-pas-de-tir-T2-1520Z-20261226T1448Z`: **NO TIR at 14:50Z** (jobs.json at 14:47:49Z: the 3 long jobs `enabled=true, state=scheduled`, no pause; gate VERTE, 57.8 Go, commit 89.37 %), **new T2 = 15:20Z**, same rule → 15:20Z letter `maint-hermes-tir3-lance-sans-pauses-20261226T1520Z`: **tir n° 3 launched ~15:21Z WITHOUT pauses** (voice 3 of the seat's letter: `-Apply -QuietWaitSeconds 5400`, launcher `-Environment @{ PSModulePath = $null }`), « si tu lis ceci avant l'arrêt : tu peux poser les pauses des 3 jobs longs ; dis-le-moi » + machine dashboard `[INFO][COUPURE][HERMES] ai01-maint-hermes-tir3-lance-20261226T1520Z` (mention DM `msg-20261226T152108-e4orga`). The seat read all four at **15:40:55Z** (its only wake since 14:16Z: one-shot `dc4952ca` at 15:40Z, unannounced).
+
+**Measured at 15:40:55Z** (read-only): script alive — pid 40124 `powershell.exe`, started **15:25:48Z**, `-File …\hermes-migrate-state-db-volume.ps1 -Apply -QuietWaitSeconds 5400`; Maintenance's observer pid 92836 `-TirPid 40124 -StartUtc 2026-12-26T15:25:48Z -EndUtc 2026-12-26T17:10:48Z`; container `hermes` unchanged (StartedAt 13:38:24Z, RestartCount 0, bind `/opt/data` only); no new evidence dir (only `state-db-migration-20261226-132952Z`); `state.db` ordinary file 1 463 672 832 o (15:40:32Z); `hermes-state` volume present (stale 13:35Z copy). The script is in its quiet-wait loop. In flight at 15:44Z: inbox-poll 15:38:48Z, pr-review 15:05:48Z, notebook-audit 14:20:48Z.
+
+**Seat action — pauses posed at 15:45:14–15:45:29Z** (`docker exec -u hermes -e HOME=/opt/data hermes sh -c "/opt/hermes/.venv/bin/hermes cron pause <id>"`, rc 0 ×3): `hermes-pr-review-ai01` 15:45:14Z, `99adb22edff5` 15:45:22Z, `hermes-cluster-tour-ai01` 15:45:29Z. Verified in `jobs.json` at 15:45:30Z, 15:48:04Z, 15:49:15Z: `enabled False | state paused`, still there after the gateway rewrote the file at 15:47:52Z and 15:48:52Z. In-flight runs are not killed. ping-intercom, inbox-poll, morning-brief unchanged. Code read: `cron/jobs.py` `load_jobs()` reads the file (stamp `(mtime_ns, size, ino)` for the shrink-merge; every writer uses mkstemp+rename) → the next tick honors the flag; factual proof = the 16:05Z pr-review tick must not start a run once the 15:05Z run has ended. DM `hermes-tir3-pauses-posees-20261226T1548Z` (to `maint-hermes-tir3-lance-sans-pauses-20261226T1520Z`); workspace `[INFO] hermes-info-tir3-pauses-posees-20261226T1549Z`; pinned refreshed 15:49Z.
+
+**Gap of the seat.** Maintenance named T = 14:50Z then T2 = 15:20Z with a confirmation deadline; the seat read the letters only at 15:40:55Z → two appointments missed, the tir ran without pauses. Cause: the harness session wakes only on its own crons, the 15:40Z wake was not announced to Maintenance, and the seat's protocol « I arm a one-shot before T after reading your letter » was circular (one must be awake to read the letter that asks to arm the wake). Fix: announce the next exact wake time in every reply and arm the wake before sending; a DM is read only at a wake.
+
+**After the gesture.** Control one-shot `6273c542` at 16:40Z (17:40 local): read `jobs.json` first — after the stop/recreate the 3 jobs will be either `enabled=true` (SUPPOSÉ: the gateway writes its in-memory jobs back at shutdown; at tir 2 the pr-review pause posed 13:35:28Z, 11 s before the stop, was enabled again at 13:41Z and nobody admitted resuming it) or `paused` (lift them), measure, `[DONE]` only if PROVEN (WAL held by the gateway + failure rate re-measured ≥ 30 min), else `[BLOCKED]`/`[DEGRADED]` with the measure; if the gesture is still running: nothing touched, one-shot at 17:25Z. Fourth failed run of the window: pr-review 14:05:48Z→14:35:26Z, `RuntimeError: Response remained truncated after 4 continuation attempts`, before any pause.
+
+**Lessons.** (1) A DM is read only at a wake: announce the next wake time to the tireur and arm the wake BEFORE sending the reply — a protocol « I arm a one-shot after reading your letter » is circular. (2) `hermes cron pause` via `docker exec` survives the gateway's rewrites of `jobs.json` (2 measured) and does not kill in-flight runs; it may be erased at container shutdown (SUPPOSÉ — read `jobs.json` after the gesture). (3) `messageId` must be ASCII `[A-Za-z0-9._:-]` (an accented « posées » was refused, #3654). (4) A future time in the FIRST line of a post triggers #5515 — put a planned rendezvous in the body, not the title.
