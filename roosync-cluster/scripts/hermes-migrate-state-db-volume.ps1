@@ -38,6 +38,16 @@
 #     de temoin ;
 #   - un echec apres l'arret ne laisse jamais le bot arrete (relance ou retour arriere).
 #
+# Durci le 26/12 apres le tir 2 (mesure, 13:35:52Z) - exception APRES l'arret, bot reste
+# arrete 3 min 20 s jusqu'a une relance manuelle par Maintenance :
+#   - `Get-FileHash` etait introuvable dans un powershell.exe 5.1 lance depuis pwsh 7
+#     (PSModulePath herite) : l'empreinte passe par .NET et les cmdlets requises sont
+#     verifiees AVANT tout geste (le script refuse de demarrer sinon) ;
+#   - `trap` : TOUTE erreur apres l'arret passe par un repli (relance, ou retour arriere des
+#     que l'ancienne base a ete renommee) ; `failure.txt` garde la cause ;
+#   - gardien detache (hermes-migration-guardian.ps1) : si ce processus est TUE apres
+#     l'arret, le gardien attend sa fin puis remet le bot en marche sur l'etat d'avant.
+#
 # Usage :
 #   .\hermes-migrate-state-db-volume.ps1            # plan, rien n'est arrete
 #   .\hermes-migrate-state-db-volume.ps1 -Apply    # le geste
@@ -100,12 +110,40 @@ function Get-NewLogText {
     } finally { $fs.Dispose() }
 }
 
+# --- 0a. Empreinte par .NET + fonctions de module requises ---------------------------------
+# Mesure 26/12 (tir 2, 13:35:52Z) : lance par `Start-Process powershell.exe` depuis pwsh 7,
+# l'enfant herite le PSModulePath de pwsh 7 et `Get-FileHash` a ete introuvable -- APRES l'arret
+# du conteneur. Le script ne l'utilise plus (empreinte par .NET) et il refuse de demarrer s'il
+# lui manque une cmdlet qu'il emploie : verifiee ICI, avant tout geste (le mode PLAN compris :
+# un PLAN lance par le vrai lanceur est l'epreuve de son environnement).
+function Get-Sha256Hex {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try { return ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace("-", "").ToLower() }
+    finally { $fs.Dispose(); $sha.Dispose() }
+}
+$RequiredCommands = "Write-Host", "Test-Path", "Join-Path", "Get-Item", "Get-Date", "New-Item", "Move-Item", "Copy-Item",
+    "Start-Sleep", "Out-Null", "Out-String", "Sort-Object", "ForEach-Object", "Select-Object", "Get-PSDrive", "Start-Process"
+$Missing = @($RequiredCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($Missing.Count -gt 0) {
+    # Reparation : le PSModulePath par defaut de Windows PowerShell (systeme + machine + utilisateur).
+    $env:PSModulePath = @("$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules",
+        [Environment]::GetEnvironmentVariable("PSModulePath", "Machine"),
+        [Environment]::GetEnvironmentVariable("PSModulePath", "User")) -join ";"
+    $Missing = @($RequiredCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+}
+
 Write-Host "=== migration state.db -> volume Docker natif ==="
 Write-Host ("  conteneur : $ContainerName (image $Image)")
 Write-Host ("  volume   : $StateVolume -> $StateMount")
 Write-Host ("  dossier  : $VolumePath")
 Write-Host ("  preuves  : $Evidence")
 Write-Host ("  mode     : " + $(if ($Apply) { "APPLY (geste reel)" } else { "PLAN (rien n'est arrete)" }))
+Say "cmdlets requises : $(if ($Missing.Count) { 'MANQUANTES ' + ($Missing -join ', ') } else { 'toutes presentes (' + $RequiredCommands.Count + ')' })"
+if ($Missing.Count -gt 0) {
+    throw "Environnement PowerShell incomplet (cmdlets manquantes : $($Missing -join ', ')) - PSModulePath herite d'un autre PowerShell ? Rien n'a ete arrete."
+}
 
 # --- 0. preconditions ------------------------------------------------------------------
 if (-not (Test-Path $VolumePath)) { throw "Volume absent : $VolumePath" }
@@ -190,6 +228,9 @@ if (Test-Path $errLog) { $errOffset = (Get-Item $errLog).Length }
 # place, lien retire (un lien symbolique seulement, jamais un fichier), conteneur
 # relance SANS le volume. Sans cela, un echec laisse le bot arrete.
 function Restore-OldLayout {
+    # Un repli n'a pas le droit d'echouer sur un avertissement : sous PowerShell 5.1, `2>$null`
+    # sur une commande native qui ecrit sur stderr leve une erreur terminante avec "Stop".
+    $ErrorActionPreference = "Continue"
     Write-Host "  RETOUR A L'ETAT D'AVANT : ancienne base remise en place, conteneur sans le volume"
     docker rm -f $ContainerName 2>$null | Out-Null
     docker run --rm --entrypoint sh -v "${VolumePath}:${DataMount}" $Image -c "test -L '$DataMount/state.db' && rm '$DataMount/state.db'" 2>$null | Out-Null
@@ -202,9 +243,67 @@ function Restore-OldLayout {
 }
 $Old = $null
 
+# --- 1b. Filet : TOUTE erreur apres l'arret remet le bot en marche -------------------------
+# Mesure 26/12 (tir 2) : une exception non prevue apres l'arret a laisse le conteneur
+# arrete, aucun `throw` ne passant par un repli. `$Stopped` : le conteneur a ete arrete par CE
+# script. `$OldMoved` : l'ancienne base a deja ete renommee -- alors seul le retour arriere
+# complet convient (un lien pendu sur un conteneur sans le volume = base vide au demarrage).
+$Stopped = $false
+$OldMoved = $false
+function Restore-AfterStop {
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($OldMoved) { Restore-OldLayout; return }
+        $id = "$(docker inspect --format '{{.Id}}' $ContainerName 2>$null)".Trim()
+        if ($id) {
+            $running = "$(docker inspect --format '{{.State.Running}}' $ContainerName 2>$null)".Trim()
+            if ($running -ne "true") {
+                docker start $ContainerName | Out-Null
+                Say ("REPLI : conteneur relance SANS le volume (code " + $LASTEXITCODE + ") - ancienne base intacte a sa place")
+            } else { Say "REPLI : conteneur deja en cours - rien a faire" }
+        } else {
+            docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
+                -v "${VolumePath}:${DataMount}" $Image gateway run | Out-Null
+            Say ("REPLI : conteneur absent, recree SANS le volume (code " + $LASTEXITCODE + ") - ancienne base intacte")
+        }
+    } catch { Write-Host ("!!! LE REPLI A ECHOUE : " + $_.Exception.Message + " -- relancer le conteneur a la main (rollback.txt)") }
+}
+trap {
+    $msg = $_.Exception.Message
+    Write-Host ""
+    Write-Host ("!!! ERREUR : " + $msg)
+    Write-Host ("!!!    ligne " + $_.InvocationInfo.ScriptLineNumber + " : " + "$($_.InvocationInfo.Line)".Trim())
+    try {
+        Write-Utf8NoBom -Path (Join-Path $Evidence "failure.txt") -Text (@(
+            "timestamp=" + (Get-Date).ToUniversalTime().ToString("o")
+            "error=$msg"
+            "line=" + $_.InvocationInfo.ScriptLineNumber
+            "container_stopped_by_script=$Stopped"
+            "old_base_moved=$OldMoved"
+        ) -join "`n")
+    } catch { }
+    if ($Stopped) { Restore-AfterStop }
+    exit 1
+}
+
+# --- 1c. Gardien : si CE processus est tue apres l'arret, lui relance le bot ----------------
+# Un `trap` ne s'execute pas sur un processus tue. Le gardien est un processus detache qui
+# attend la fin de ce processus, puis remet le bot en marche sur l'etat d'avant.
+$GuardianScript = Join-Path $PSScriptRoot "hermes-migration-guardian.ps1"
+if (Test-Path -LiteralPath $GuardianScript) {
+    $gArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$GuardianScript`"",
+        "-ContainerName", $ContainerName, "-ScriptPid", "$PID", "-Evidence", "`"$Evidence`"", "-Image", $Image,
+        "-VolumePath", "`"$VolumePath`"", "-DataMount", $DataMount, "-Stamp", $Stamp)
+    $g = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $gArgs -WindowStyle Hidden -PassThru
+    Say ("gardien lance : pid " + $g.Id + " (journal : " + (Join-Path $Evidence "guardian.log") + ")")
+} else {
+    Say "ATTENTION : gardien introuvable ($GuardianScript) - aucun repli si ce processus est tue apres l'arret"
+}
+
 Step "arret du conteneur (SIGTERM, drainage)"
 docker stop -t 120 $ContainerName | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "docker stop a echoue : l'ancienne base n'a pas ete touchee." }
+$Stopped = $true
 Say "conteneur arrete"
 
 # --- 3. Volume + copie -------------------------------------------------------------------
@@ -226,7 +325,7 @@ Say "copie faite"
 
 # --- 4. Preuves sur la copie --------------------------------------------------------------
 Step "preuves : sha256 source / copie, integrite, lignes par table (sur la COPIE)"
-$srcHash = (Get-FileHash -Algorithm SHA256 -Path $Live).Hash.ToLower()
+$srcHash = Get-Sha256Hex -Path $Live
 $copyHash = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c "sha256sum '$StateMount/state.db' | cut -d' ' -f1").Trim()
 Say "sha256 source : $srcHash"
 Say "sha256 copie  : $copyHash"
@@ -288,13 +387,14 @@ Say "en-tete de la copie (octets 18-19 = 2 => WAL) : $hdr"
 Step "renommage de l'ancienne base (conservee 7 jours) + pose du lien"
 $Old = Join-Path $VolumePath "state.db.pre-migration-$Stamp"
 Move-Item -LiteralPath $Live -Destination $Old
+$OldMoved = $true
 Say "ancienne base : $Old"
 # Aucune suppression ici : le lien n'est pose QUE si rien n'existe a cet emplacement
 # (ni fichier, ni lien, meme pendant). Un emplacement occupe = echec = retour arriere.
 $linkCmd = "test ! -e '$DataMount/state.db' && test ! -L '$DataMount/state.db' && ln -s '$StateMount/state.db' '$DataMount/state.db' && ls -la '$DataMount/state.db'"
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" $Image -c $linkCmd
 if ($LASTEXITCODE -ne 0) {
-    Restore-OldLayout
+    # Le repli (retour arriere complet) est fait par le `trap`, une seule fois.
     throw "Le lien n'a pas ete pose : retour a l'etat d'avant (ancienne base remise en place, conteneur relance sans le volume)."
 }
 Say "lien pose : $DataMount/state.db -> $StateMount/state.db"
@@ -329,7 +429,6 @@ docker rm $ContainerName | Out-Null
 docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
     -v "${VolumePath}:${DataMount}" -v "${StateVolume}:${StateMount}" $Image gateway run | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    Restore-OldLayout
     throw "Le conteneur n'a pas demarre avec le volume : retour a l'etat d'avant (conteneur relance sans le volume)."
 }
 Say "conteneur demarre"
@@ -351,7 +450,6 @@ while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 15
 }
 if (-not $up) {
-    Restore-OldLayout
     throw "La passerelle n'a pas atteint son ordonnanceur cron en $GatewayWaitSeconds s : retour a l'etat d'avant. Lire gateway.log, errors.log, gateway-exit-diag.log."
 }
 Say ("passerelle : ordonnanceur cron atteint" + $(if ($telegram) { ", Telegram sain" } else { " ; Telegram PAS encore confirme (reprise en arriere-plan)" }))
