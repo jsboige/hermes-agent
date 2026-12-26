@@ -18,6 +18,13 @@
 # Sorties : 0 = bot en marche ; 1 = le repli n'a pas remis le bot en marche ;
 #           2 = etat indetermine, rien touche ; 3 = script toujours vivant, rien touche.
 # Journal : <Evidence>\guardian.log
+#
+# Mesure 26/12 (tir 3) : un conteneur « running » peut porter une passerelle en boucle de plantage
+# (36 morts sous s6 en 14 min). Si le script est mort SANS verdict (after.txt) ni repli (failure.txt)
+# alors que le conteneur tourne, le gardien OBSERVE le service passerelle : 2 morts ou plus
+# (compteur s6 `death`, tmpfs du conteneur) -> retour a l'etat d'avant ; StableSeconds d'affilee ->
+# le bot tourne sur la disposition migree, rien a faire ; au dela de ObserveSeconds sans les deux ->
+# etat indetermine (sortie 2).
 param(
     [Parameter(Mandatory = $true)][string]$ContainerName,
     [Parameter(Mandatory = $true)][int]$ScriptPid,
@@ -30,7 +37,9 @@ param(
     [string]$Stamp = "",
     [string]$DockerExe = "docker",
     [int]$MaxSeconds = 14400,
-    [int]$PollMs = 5000
+    [int]$PollMs = 5000,
+    [int]$ObserveSeconds = 900,
+    [int]$StableSeconds = 180
 )
 $ErrorActionPreference = "Continue"
 $LogFile = "$Evidence\guardian.log"
@@ -67,7 +76,60 @@ L "script termine"
 $exitCode = 1
 try {
     $status = DK inspect --format '{{.State.Status}}' $ContainerName
-    if ($status -eq "running") { L ("conteneur en cours : rien a faire"); exit 0 }
+    if ($status -eq "running" -and -not [System.IO.File]::Exists("$Evidence\after.txt") -and -not [System.IO.File]::Exists("$Evidence\failure.txt")) {
+        # Conteneur en cours ne veut pas dire passerelle en marche (mesure 26/12, tir 3 : 36 plantages
+        # de la passerelle sous s6 pendant 14 min, conteneur "running"). Ici le script est mort SANS
+        # verdict ni repli : il a ete tue pendant sa passe de verification, juste apres la recreation.
+        # On OBSERVE : une passerelle qui meurt 2 fois (compteur s6 `death`, dossier tmpfs du conteneur)
+        # est une boucle de plantage -> retour a l'etat d'avant ; une passerelle qui tient
+        # $StableSeconds s d'affilee est demarree -> rien a faire. Au dela de $ObserveSeconds sans
+        # les deux : etat indetermine, rien touche.
+        L ("conteneur en cours sans verdict ni repli du script : observation (jusqu'a " + $ObserveSeconds + " s ; plantage a partir de 2 morts du service passerelle, stable apres " + $StableSeconds + " s d'affilee)")
+        $obsDeadline = [DateTime]::UtcNow.AddSeconds($ObserveSeconds)
+        $settled = $false
+        while ([DateTime]::UtcNow -lt $obsDeadline) {
+            if ([System.IO.File]::Exists("$Evidence\after.txt") -or [System.IO.File]::Exists("$Evidence\failure.txt")) {
+                L "verdict ou repli du script ecrit pendant l'observation : rien a faire"
+                exit 0
+            }
+            if ((DK inspect --format '{{.State.Status}}' $ContainerName) -ne "running") { break }
+            # Morts du service passerelle. Mesure 26/12 18:40Z sur l'image du siege : le compteur s6 est
+            # `supervise/death_tally`, BINAIRE -- un enregistrement de 14 octets par mort (taille 0, 14,
+            # 28, 42... lues au fil d'une boucle de plantage) ; `cat` le rend illisible. Une taille non
+            # multiple de 14, ou un fichier absent : 0 (s6 ancien : `death` en texte, dernier token).
+            # NB : aucun guillemet double dans ces commandes (un argument qui contient des espaces ET
+            # des guillemets doubles est decoupe par le passage d'arguments de Windows PowerShell 5.1).
+            $deaths = DK exec $ContainerName sh -c 'for d in /run/hermes-service/gateway-*; do if [ -f $d/supervise/death_tally ]; then s=$(stat -c %s $d/supervise/death_tally 2>/dev/null || echo 0); if [ $s -gt 0 ] && [ $((s % 14)) -eq 0 ]; then echo $((s / 14)); else echo 0; fi; else cat $d/supervise/death 2>/dev/null || echo 0; fi; done | head -n 1'
+            $deathCount = -1
+            $tokens = @(@($deaths -split '\s+') | Where-Object { $_ -ne '' })
+            if ($tokens.Count -gt 0 -and $tokens[-1] -match '^\d+$') { $deathCount = [int]$tokens[-1] }
+            $svstat = DK exec $ContainerName sh -c 'for d in /run/hermes-service/gateway-*; do /command/s6-svstat $d 2>/dev/null; done | head -n 1'
+            $upSeconds = -1
+            if ($svstat -match 'up \(pid \d+[^)]*\)\s+(\d+) seconds') { $upSeconds = [int]$Matches[1] }
+            if ($deathCount -ge 2) {
+                L ("passerelle morte " + $deathCount + " fois depuis la recreation (" + $svstat + ") : boucle de plantage, retour a l'etat d'avant")
+                $null = DK rm -f $ContainerName
+                L ("conteneur retire : code " + $LASTEXITCODE)
+                $settled = $true
+                break
+            }
+            if ($upSeconds -ge $StableSeconds) {
+                L ("passerelle stable (" + $svstat + " ; morts : " + $deathCount + ") : le bot tourne sur la disposition migree, rien a faire - verdict a lire par l'operateur")
+                exit 0
+            }
+            [System.Threading.Thread]::Sleep($PollMs)
+        }
+        if (-not $settled) {
+            $status = DK inspect --format '{{.State.Status}}' $ContainerName
+            if ($status -eq "running") {
+                L ("ETAT INDETERMINE apres l'observation (conteneur en cours, passerelle ni stable ni en boucle) : rien touche - decision operateur (rollback.txt)")
+                exit 2
+            }
+        } else {
+            $status = DK inspect --format '{{.State.Status}}' $ContainerName
+        }
+    }
+    if ($status -eq "running") { L "conteneur en cours : rien a faire"; exit 0 }
     if ($status -ne "") { L ("conteneur present, etat " + $status) } else { L "conteneur absent" }
 
     # Lien ou fichier ordinaire : demande a un conteneur annexe (entrypoint sh), jamais a l'hote

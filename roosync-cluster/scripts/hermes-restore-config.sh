@@ -1173,6 +1173,46 @@ _hf_apply _holder.py /opt/hermes/persistence/sqlite/_holder.py b289c69a3448f7e2e
 _hf_apply results.py /opt/hermes/tools/results.py a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900
 _hf_apply github_review_guard.py /opt/hermes/cron/github_review_guard.py bec0d4a197f476853f28e88cac8b2d849749812eda01618698e131c2f905fef3
 
+# 8d-bis. RooSync hotfix 2026-12-26 (seat ai-01): a `state.db` operator store link belongs to its profile.
+# Mesure 26/12 (tir 3 de la migration, 16:39-16:53Z) : 36 plantages de la passerelle. Deux refus dans
+# l'image :
+#   (1) l'ouvreur du store n'accepte un lien `state.db` que s'il appartient a l'uid du processus ET s'il
+#       pointe vers un fichier de ce meme uid (persistence/sqlite/_state/dbfile.py, #145075). Le lien
+#       etait pose par root -> ELOOP. Corrige cote script de migration et section 8e (proprietaire) ;
+#   (2) une fois le lien accepte, gateway/run_runtime.py::_build_profile_authority resout le chemin du
+#       store et exige que son dossier parent soit le home (/opt/state != /opt/data) ->
+#       "session authority database does not belong to the reserved profile". Le fichier corrige fait
+#       confiance au MEME lien que l'ouvreur accepte deja (meme predicat) ; tout autre chemin garde le
+#       controle d'origine. Preuve : la vraie passerelle de l'image, sur maquette puis sur la copie
+#       reelle, atteint "Cron scheduler will tick" en ~20 s et tient le WAL
+#       (roosync-cluster/docs/SEAT-AI-01.md, 26/12 17:38-17:51Z).
+# Meme garde que 8d : applique ONLY si le fichier de l'image porte le sha256 d'avant correctif (un sync
+# upstream qui le change -> saute, jamais ecrase) et si la copie patchee est sur le volume (deposee
+# par roosync-cluster/hotfixes/20261226/). Idempotent : le marqueur HOTFIX dans le fichier -> no-op.
+HF2_DIR="$DATA/roosync-hotfixes/20261226"
+_hf_apply2() {  # $1 = file name in HF2_DIR, $2 = target in the image, $3 = sha256 pre-hotfix
+    if [ ! -f "$HF2_DIR/$1" ] || [ ! -f "$2" ]; then
+        echo "  -> hotfix 20261226 $1 not present (volume copy or image file missing) — skipped"
+        return 0
+    fi
+    if grep -q 'HOTFIX (seat/ai-01, 2026-12-26)' "$2" 2>/dev/null; then
+        echo "  -> hotfix 20261226 $1 already applied"
+        return 0
+    fi
+    _hf_cur=$(sha256sum "$2" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_hf_cur" != "$3" ]; then
+        echo "  -> WARN hotfix 20261226 $1 SKIPPED: $2 sha256 ${_hf_cur:-unreadable} != pre-hotfix $3 (upstream changed the file) — la passerelle REFUSERA un lien state.db"
+        return 0
+    fi
+    cp -p "$2" "$2.pre-hotfix-20261226" 2>/dev/null || echo "  -> WARN could not save $2.pre-hotfix-20261226"
+    if cat "$HF2_DIR/$1" > "$2"; then
+        echo "  -> hotfix 20261226 $1 applied to $2"
+    else
+        echo "  -> WARN hotfix 20261226 $1 write failed on $2"
+    fi
+}
+_hf_apply2 run_runtime.py /opt/hermes/gateway/run_runtime.py 4d61149381934bfc24bfcf2b51e1fb9cbce1a1b562c8037bce565be2b3b147b8
+
 # 8e. state.db sur volume Docker NATIF (migration du 24/12, decision Maintenance 23/12 21:28Z).
 # La base vit dans le volume `hermes-state` monte sur /opt/state ; le chemin attendu par
 # Hermes (/opt/data/state.db) est un lien symbolique vers la cible native. Hermes resout le
@@ -1182,25 +1222,55 @@ _hf_apply github_review_guard.py /opt/hermes/cron/github_review_guard.py bec0d4a
 # Mesures : roosync-cluster/docs/SEAT-AI-01.md ("2026-12-24 - migration state.db hors 9p").
 # Securite : un fichier ordinaire n'est JAMAIS efface (il peut porter des donnees) ; si la
 # cible native manque, on ne fabrique pas de base vide cote volume (une base neuve ferait
-# croire a une perte de sessions) -> le bot demarre sans base et le dit dans les logs.
+# croire a une perte de sessions) et l'ouvreur du store refuse un lien pend (#145075) : la
+# passerelle ne demarre alors PAS (boucle ELOOP visible dans gateway-exit-diag.log) -> c'est
+# une panne qui se voit, pas une perte silencieuse. Remede : recreer le conteneur avec
+# -v hermes-state:/opt/state (la copie native est intacte dans le volume).
+# Proprietaire du lien (mesure 26/12, tir 3 de la migration) : l'ouvreur du store
+# (persistence/sqlite/_state/dbfile.py, #145075) n'accepte un lien `state.db` que s'il appartient a
+# l'uid de la passerelle ET s'il pointe vers un fichier de ce meme uid. Un lien pose par root est
+# refuse : ELOOP, la passerelle boucle (36 plantages, 16:39-16:53Z). cont-init tourne en root : tout
+# lien passe ici est rendu a hermes (lchown sur le lien seul, jamais sur la cible).
+_state_link_to_hermes() {  # $1 = le lien symbolique
+    chown -h "$(id -u hermes):$(id -g hermes)" "$1" 2>/dev/null \
+        || echo "  -> WARN state.db : le lien n'a pas pu etre rendu a hermes (chown -h impossible)"
+}
 STATE_VOL_DIR="/opt/state"
 STATE_DB_TARGET="$STATE_VOL_DIR/state.db"
 STATE_DB_LINK="$DATA/state.db"
 if [ -f "$STATE_DB_TARGET" ]; then
     if [ -L "$STATE_DB_LINK" ] && [ "$(readlink "$STATE_DB_LINK")" = "$STATE_DB_TARGET" ]; then
+        _state_link_to_hermes "$STATE_DB_LINK"
         echo "  -> state.db : lien deja pose vers $STATE_DB_TARGET"
     elif [ -e "$STATE_DB_LINK" ] && [ ! -L "$STATE_DB_LINK" ]; then
         echo "  -> WARN state.db est un fichier ordinaire (pas un lien) : le volume natif n'est pas utilise"
     else
         rm -f "$STATE_DB_LINK" 2>/dev/null
         if ln -s "$STATE_DB_TARGET" "$STATE_DB_LINK" 2>/dev/null; then
+            _state_link_to_hermes "$STATE_DB_LINK"
             echo "  -> state.db : lien pose vers $STATE_DB_TARGET"
         else
             echo "  -> WARN state.db : creation du lien impossible sur ce montage"
         fi
     fi
+    if [ -L "$STATE_DB_LINK" ]; then
+        # `|| echo "?"` : sous `set -e` une substitution en echec ferait tomber le script de boot.
+        _lu=$(stat -c %u "$STATE_DB_LINK" 2>/dev/null || echo "?")
+        _tu=$(stat -c %u "$STATE_DB_TARGET" 2>/dev/null || echo "?")
+        _hu=$(id -u hermes 2>/dev/null || echo "")
+        if [ -n "$_hu" ] && [ "$_lu" = "$_hu" ] && [ "$_tu" = "$_hu" ]; then
+            echo "  -> state.db : lien et cible appartiennent a hermes (uid $_hu)"
+        else
+            echo "  -> WARN state.db : la passerelle REFUSERA ce lien — proprietaires lien=${_lu:-?} cible=${_tu:-?}, attendu uid ${_hu:-?}"
+        fi
+    fi
 else
-    echo "  -> state.db : pas de base dans $STATE_VOL_DIR (siege sans volume natif : comportement d'avant)"
+    echo "  -> state.db : pas de base dans $STATE_VOL_DIR"
+    if [ -L "$STATE_DB_LINK" ]; then
+        echo "  -> WARN state.db : $STATE_DB_LINK est un lien PEND vers $STATE_DB_TARGET — la passerelle REFUSERA de demarrer (ELOOP). Recreer le conteneur avec -v hermes-state:/opt/state (la copie native est intacte dans le volume)."
+    else
+        echo "  -> state.db : siege sans volume natif (comportement d'avant)"
+    fi
 fi
 
 # 9. Verify everything

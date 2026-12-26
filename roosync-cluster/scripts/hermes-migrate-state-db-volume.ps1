@@ -48,22 +48,48 @@
 #   - gardien detache (hermes-migration-guardian.ps1) : si ce processus est TUE apres
 #     l'arret, le gardien attend sa fin puis remet le bot en marche sur l'etat d'avant.
 #
+# Durci le 26/12 apres le tir 3 (mesure, 16:39-16:53Z : la nouvelle disposition est posee, la
+# passerelle plante 36 fois, le `trap` replie a 900 s, bot coupe 16 min 47 s) :
+#   - REFUS 1 : l'ouvreur du store n'accepte un lien `state.db` que s'il appartient a l'uid de la
+#     passerelle ET s'il pointe vers un fichier de ce meme uid (persistence/sqlite/_state/dbfile.py,
+#     #145075). Le lien etait pose par root -> `OSError: [Errno 40] Too many levels of symbolic links`.
+#     Il est desormais pose puis rendu a l'uid de la passerelle ;
+#   - REFUS 2 (trouve en repetant le vrai demarrage) : gateway/run_runtime.py::_build_profile_authority
+#     resout le chemin du store et exige que son dossier parent soit le home (/opt/state != /opt/data).
+#     Correctif : hotfix 20261226 (roosync-cluster/hotfixes/20261226/run_runtime.py), depose sur le
+#     volume ici et applique au boot par la section 8d-bis du restore script ;
+#   - PORTE avant la recreation du conteneur : sous l'uid de la passerelle, le predicat REEL de
+#     l'image sur le lien pose, puis ouverture et fermeture reelles du store a travers le lien.
+#     Un refus coute quelques secondes d'arret, pas une boucle ;
+#   - arret de l'attente des que la passerelle a leve 2 exceptions apres la recreation (proposition
+#     de Maintenance) : le tir 3 aurait ete replie en ~2 min au lieu de 15 ;
+#   - les journaux de la passe de verification sont lus DANS le conteneur : la vue de l'hote peut
+#     rester en retard sur un fichier tenu ouvert (mesure 26/12 16:58Z) ;
+#   - les sidecars d'une copie PRECEDENTE du volume (-wal, -shm) sont ecartes avant la copie : un
+#     -wal rejoue sur une copie fraiche ecraserait des pages plus recentes ;
+#   - preconditions sans geste : sha256 du fichier d'image a corriger, du correctif, marqueurs du
+#     restore script, uid de la passerelle.
+#
 # Usage :
 #   .\hermes-migrate-state-db-volume.ps1            # plan, rien n'est arrete
 #   .\hermes-migrate-state-db-volume.ps1 -Apply    # le geste
 param(
     [switch]$Apply,
     [string]$ContainerName = "hermes",
+    [string]$VolumePath = "",
     [string]$StateVolume = "hermes-state",
     [string]$StateMount = "/opt/state",
     [string]$DataMount = "/opt/data",
+    [string]$BackupRoot = "",
     [int]$QuietWaitSeconds = 2400,
     [int]$GatewayWaitSeconds = 900
 )
 
 $ErrorActionPreference = "Stop"
-$VolumePath = "$env:USERPROFILE\.hermes"
-$BackupRoot = "$env:USERPROFILE\hermes-backups"
+# VolumePath et BackupRoot ne sont des parametres que pour les repetitions sur copie de travail
+# (meme script, home et preuves de travail) ; vides = valeurs du siege.
+if (-not $VolumePath) { $VolumePath = "$env:USERPROFILE\.hermes" }
+if (-not $BackupRoot) { $BackupRoot = "$env:USERPROFILE\hermes-backups" }
 $Stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss") + "Z"
 $Evidence = Join-Path $BackupRoot "state-db-migration-$Stamp"
 $Image = (docker inspect --format '{{.Config.Image}}' $ContainerName 2>$null)
@@ -110,6 +136,26 @@ function Get-NewLogText {
     } finally { $fs.Dispose() }
 }
 
+# --- longueur par une POIGNEE OUVERTE (pas l'entree de dossier) ---------------------------
+# Mesure 26/12 16:58Z : l'entree de dossier Windows d'un journal tenu ouvert par le conteneur
+# (`Get-Item`) est restee en retard de plusieurs minutes sur la taille reelle.
+function Get-FileLength {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try { return $fs.Length } finally { $fs.Dispose() }
+}
+
+# --- lignes ecrites dans un journal DEPUIS un offset, lues DANS le conteneur --------------
+# La vue de l'hote (taille comme contenu) peut rester en retard sur un fichier que le conteneur
+# tient ouvert ; le conteneur, lui, lit ce que la passerelle vient d'ecrire. Appelable seulement
+# conteneur en cours.
+function Get-NewLogTextInCtn {
+    param([string]$Name, [long]$Offset)
+    $text = (docker exec $ContainerName sh -c "tail -c +$($Offset + 1) '$DataMount/logs/$Name' 2>/dev/null" | Out-String)
+    return $text
+}
+
 # --- 0a. Empreinte par .NET + fonctions de module requises ---------------------------------
 # Mesure 26/12 (tir 2, 13:35:52Z) : lance par `Start-Process powershell.exe` depuis pwsh 7,
 # l'enfant herite le PSModulePath de pwsh 7 et `Get-FileHash` a ete introuvable -- APRES l'arret
@@ -124,7 +170,7 @@ function Get-Sha256Hex {
     finally { $fs.Dispose(); $sha.Dispose() }
 }
 $RequiredCommands = "Write-Host", "Test-Path", "Join-Path", "Get-Item", "Get-Date", "New-Item", "Move-Item", "Copy-Item",
-    "Start-Sleep", "Out-Null", "Out-String", "Sort-Object", "ForEach-Object", "Select-Object", "Get-PSDrive", "Start-Process"
+    "Start-Sleep", "Out-Null", "Out-String", "Sort-Object", "ForEach-Object", "Select-Object", "Get-PSDrive", "Start-Process", "Split-Path"
 $Missing = @($RequiredCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 if ($Missing.Count -gt 0) {
     # Reparation : le PSModulePath par defaut de Windows PowerShell (systeme + machine + utilisateur).
@@ -165,17 +211,57 @@ Say "runs cron en vol au controle : $(Get-RunningRuns)"
 $free = (Get-PSDrive -Name C).Free / 1GB
 Say "espace libre C: : $([math]::Round($free, 1)) Gio (le volume Docker vit sur C:)"
 
+# --- 0b. Preconditions du correctif 20261226 (lecture seule, AVANT tout geste) ----------------
+# Mesure 26/12 (tir 3) : la passerelle refuse un `state.db` lie de deux facons (voir en tete).
+# Ici, rien n'est arrete : on prouve que le correctif POURRA s'appliquer au boot. L'une de ces
+# lignes qui manque arrete le script avant l'arret du conteneur.
+$RunRuntimeTarget = "/opt/hermes/gateway/run_runtime.py"
+$RunRuntimePreSha = "4d61149381934bfc24bfcf2b51e1fb9cbce1a1b562c8037bce565be2b3b147b8"
+$HotfixMarker = "HOTFIX (seat/ai-01, 2026-12-26)"
+$HotfixSha = "e735aac6ad18ee48ab0faa4a72e4d2dfec78926e4e0ea9c682c7fe2bfc2d0662"
+$HotfixFile = Join-Path (Split-Path -Parent $PSScriptRoot) "hotfixes\20261226\run_runtime.py"
+$RepoRestore = Join-Path $PSScriptRoot "hermes-restore-config.sh"
+$imgFacts = @((docker run --rm --entrypoint sh $Image -c "id -u hermes; id -g hermes; sha256sum '$RunRuntimeTarget' | cut -d' ' -f1" | Out-String).Trim() -split "\r?\n")
+if ($imgFacts.Count -ne 3 -or $imgFacts[0] -notmatch '^\d+$' -or $imgFacts[1] -notmatch '^\d+$' -or $imgFacts[2] -notmatch '^[0-9a-f]{64}$') {
+    throw "uid/gid de hermes ou sha256 de gateway/run_runtime.py illisibles dans l'image $Image. Rien n'est arrete."
+}
+$HermesUid = $imgFacts[0]; $HermesGid = $imgFacts[1]; $imageSha = $imgFacts[2]
+Say "passerelle : utilisateur hermes = uid ${HermesUid}, gid ${HermesGid} (dans l'image)"
+Say "image : sha256 de gateway/run_runtime.py = $($imageSha.Substring(0, 16))"
+$imageHotfixed = ($imageSha -eq $HotfixSha)
+if (-not $imageHotfixed -and $imageSha -ne $RunRuntimePreSha) {
+    throw "L'image $Image a change (gateway/run_runtime.py sha256 $imageSha) : le correctif 20261226 ne s'appliquerait pas et la passerelle refuserait le lien state.db. Rien n'est arrete."
+}
+if ($imageHotfixed) { Say "image : le correctif 20261226 est deja dans l'image" }
+if (-not (Test-Path -LiteralPath $HotfixFile)) { throw "Correctif introuvable : $HotfixFile. Rien n'est arrete." }
+$hb = [System.IO.File]::ReadAllBytes($HotfixFile)
+$hc = New-Object System.Collections.Generic.List[byte]
+for ($i = 0; $i -lt $hb.Length; $i++) { if ($hb[$i] -ne 13) { $hc.Add($hb[$i]) } }
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try { $hotfixShaNow = ([System.BitConverter]::ToString($sha.ComputeHash($hc.ToArray()))).Replace("-", "").ToLower() } finally { $sha.Dispose() }
+if ($hotfixShaNow -ne $HotfixSha) { throw "Le correctif du depot a pour sha256 $hotfixShaNow (attendu $HotfixSha) : $HotfixFile. Rien n'est arrete." }
+Say "correctif du depot : sha256 conforme ($($hotfixShaNow.Substring(0, 16))), marqueur present : $([System.IO.File]::ReadAllText($HotfixFile).Contains($HotfixMarker))"
+$restoreText = ""
+if (Test-Path -LiteralPath $RepoRestore) { $restoreText = [System.IO.File]::ReadAllText($RepoRestore) }
+$restoreOk = ($restoreText.Contains($HotfixMarker)) -and ($restoreText.Contains("_hf_apply2 run_runtime.py ")) -and ($restoreText.Contains("_state_link_to_hermes"))
+if (-not $restoreOk) {
+    throw "Le restore script du depot ne porte pas le correctif 20261226 (marqueur, _hf_apply2 run_runtime.py, _state_link_to_hermes) : $RepoRestore. Rien n'est arrete."
+}
+Say "restore script du depot : sections 8d-bis et 8e (proprietaire du lien) presentes"
+
 if (-not $Apply) {
     Write-Host ""
     Write-Host "=== PLAN ==="
     Write-Host "  1. attendre un moment sans run en vol (max $QuietWaitSeconds s)"
     Write-Host "  2. docker stop $ContainerName            (SIGTERM, drainage)"
-    Write-Host "  3. docker volume create $StateVolume ; copie de state.db -> $StateMount/state.db"
+    Write-Host "  3. docker volume create $StateVolume ; sidecars d'une copie precedente ecartes ; copie de state.db -> $StateMount/state.db"
     Write-Host "  4. preuves : sha256 source == copie ; integrity_check + lignes/table sur la copie"
     Write-Host "  5. PRAGMA journal_mode=WAL sur la copie (hors ligne)"
-    Write-Host "  6. ancienne base renommee (7 j) + lien $DataMount/state.db -> $StateMount/state.db"
+    Write-Host "  6. ancienne base renommee (7 j) + lien $DataMount/state.db -> $StateMount/state.db, rendu a l'uid de la passerelle"
+    Write-Host "  6b. correctif 20261226 depose sur le volume + restore script (sections 8d-bis, 8e)"
+    Write-Host "  6c. PORTE : predicat de l'image sur le lien + ouverture/fermeture du store, sous l'uid de la passerelle"
     Write-Host "  7. recreation du conteneur avec -v ${StateVolume}:${StateMount}"
-    Write-Host "  8. verifications : mode WAL, passerelle, 0 echec de patience"
+    Write-Host "  8. verifications : mode WAL, passerelle (retour arriere des 2 exceptions), Telegram, 0 echec de patience"
     Write-Host "  9. preuves + rollback.txt dans $Evidence"
     exit 0
 }
@@ -210,19 +296,23 @@ New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
 $rollback = @"
 # Rollback de la migration state.db -> $StateVolume ($Stamp)
 # 1) arreter :  docker stop $ContainerName ; docker rm $ContainerName
-# 2) remettre l'ancienne base :  rename "$VolumePath\state.db.pre-migration-$Stamp" -> "$VolumePath\state.db"
-# 3) relancer SANS le volume :
+# 2) retirer le lien (un LIEN seulement -- jamais un fichier ; la commande n'efface rien d'autre) :
+#    docker run --rm --entrypoint sh -v "${VolumePath}:${DataMount}" $Image -c "test -L '$DataMount/state.db' && rm '$DataMount/state.db'"
+# 3) remettre l'ancienne base :  rename "$VolumePath\state.db.pre-migration-$Stamp" -> "$VolumePath\state.db"
+# 4) relancer SANS le volume :
 docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 -v ${VolumePath}:${DataMount} $Image gateway run
+# Ce que le retour arriere laisse : la copie native reste dans le volume $StateVolume (rien n'y est
+# efface). Ce que la passerelle a pu y ecrire APRES la migration n'est pas reporte sur l'ancienne base.
 "@
 Write-Utf8NoBom -Path (Join-Path $Evidence "rollback.txt") -Text $rollback
 Say "rollback ecrit : $(Join-Path $Evidence 'rollback.txt')"
 
-# Offsets des journaux : seules les lignes ecrites APRES l'arret comptent.
-$gwLog = Join-Path $VolumePath "logs\gateway.log"
-$errLog = Join-Path $VolumePath "logs\errors.log"
-$gwOffset = 0; $errOffset = 0
-if (Test-Path $gwLog) { $gwOffset = (Get-Item $gwLog).Length }
-if (Test-Path $errLog) { $errOffset = (Get-Item $errLog).Length }
+# Journaux : seules les lignes ecrites APRES l'arret comptent. Les offsets sont pris juste apres
+# l'arret (voir plus bas) : les descripteurs du bot y sont fermes.
+$LogGw = "gateway.log"
+$LogErr = "errors.log"
+$LogDiag = "gateway-exit-diag.log"
+$gwOffset = 0; $errOffset = 0; $diagOffset = 0
 
 # Retour a l'etat d'avant, en cas d'echec APRES l'arret : ancienne base remise en
 # place, lien retire (un lien symbolique seulement, jamais un fichier), conteneur
@@ -306,10 +396,31 @@ if ($LASTEXITCODE -ne 0) { throw "docker stop a echoue : l'ancienne base n'a pas
 $Stopped = $true
 Say "conteneur arrete"
 
+# Offsets des journaux, pris APRES l'arret : les descripteurs du bot sont fermes (ses lignes de
+# fermeture ne comptent pas comme neuves) et la longueur vient d'une poignee ouverte.
+$gwOffset = Get-FileLength -Path (Join-Path $VolumePath "logs\$LogGw")
+$errOffset = Get-FileLength -Path (Join-Path $VolumePath "logs\$LogErr")
+$diagOffset = Get-FileLength -Path (Join-Path $VolumePath "logs\$LogDiag")
+Say ("journaux a l'arret (octets) : " + $LogGw + "=" + $gwOffset + ", " + $LogErr + "=" + $errOffset + ", " + $LogDiag + "=" + $diagOffset)
+
 # --- 3. Volume + copie -------------------------------------------------------------------
 Step "creation du volume $StateVolume"
 docker volume create $StateVolume | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "docker volume create a echoue." }
+
+# Un -wal appartient a la base pour laquelle il a ete ecrit : rejoue sur une copie fraiche, il
+# ecraserait des pages plus recentes. Ceux d'une copie precedente sont ecartes (deplaces, dates),
+# jamais supprimes.
+# NB : aucun guillemet double DANS cette commande. Mesure 26/12 18:45Z : sous Windows PowerShell 5.1
+# (le lanceur du tireur), un argument -c contenant des espaces ET des guillemets doubles internes arrive
+# TRONQUE a sh (`Syntax error: end of file unexpected`) ; sous pwsh 7 il passe : une repetition lancee
+# sous pwsh 7 ne voit donc pas ce defaut.
+$staleCmd = 'for s in state.db-wal state.db-shm; do if [ -e {0}/$s ]; then mv {0}/$s {0}/$s.stale-{1} && echo ecarte : $s; fi; done; ls -la {0}' -f $StateMount, $Stamp
+docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c $staleCmd
+if ($LASTEXITCODE -ne 0) {
+    docker start $ContainerName | Out-Null
+    throw "Le volume $StateVolume n'est pas lisible : conteneur relance (l'ancienne base est intacte)."
+}
 
 Step "copie de state.db vers $StateMount (source fermee = copie coherente)"
 # Le gateway tourne en uid 10000 (s6-setuidgid hermes) : le DOSSIER du volume doit etre
@@ -391,13 +502,28 @@ $OldMoved = $true
 Say "ancienne base : $Old"
 # Aucune suppression ici : le lien n'est pose QUE si rien n'existe a cet emplacement
 # (ni fichier, ni lien, meme pendant). Un emplacement occupe = echec = retour arriere.
-$linkCmd = "test ! -e '$DataMount/state.db' && test ! -L '$DataMount/state.db' && ln -s '$StateMount/state.db' '$DataMount/state.db' && ls -la '$DataMount/state.db'"
+# REFUS 1 (voir en tete) : l'ouvreur du store n'accepte ce lien que s'il appartient a l'uid de la
+# passerelle. Pose par root, il est rendu a hermes (lchown sur le lien seul) ; la porte 6c le
+# verifie avec le predicat de l'image avant toute recreation.
+$linkCmd = "test ! -e '$DataMount/state.db' && test ! -L '$DataMount/state.db' && ln -s '$StateMount/state.db' '$DataMount/state.db' && chown -h ${HermesUid}:${HermesGid} '$DataMount/state.db' && ls -lan '$DataMount/state.db'"
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" $Image -c $linkCmd
 if ($LASTEXITCODE -ne 0) {
     # Le repli (retour arriere complet) est fait par le `trap`, une seule fois.
     throw "Le lien n'a pas ete pose : retour a l'etat d'avant (ancienne base remise en place, conteneur relance sans le volume)."
 }
-Say "lien pose : $DataMount/state.db -> $StateMount/state.db"
+Say "lien pose : $DataMount/state.db -> $StateMount/state.db, rendu a l'uid ${HermesUid}"
+
+# --- 6a. Correctif 20261226 depose sur le volume (applique au boot : section 8d-bis) -------
+# REFUS 2 (voir en tete) : sans lui, la passerelle refuse un store dont le dossier resolu n'est
+# pas le home. L'ancienne copie deployee, s'il y en a une, est conservee.
+$HotfixDir = Join-Path $VolumePath "roosync-hotfixes\20261226"
+New-Item -ItemType Directory -Path $HotfixDir -Force | Out-Null
+$HotfixLive = Join-Path $HotfixDir "run_runtime.py"
+if (Test-Path -LiteralPath $HotfixLive) { Copy-Item -LiteralPath $HotfixLive -Destination "$HotfixLive.pre-migration-$Stamp" -Force }
+[System.IO.File]::WriteAllBytes($HotfixLive, $hc.ToArray())
+$HotfixLiveSha = Get-Sha256Hex -Path $HotfixLive
+if ($HotfixLiveSha -ne $HotfixSha) { throw "Le correctif depose sur le volume a pour sha256 $HotfixLiveSha (attendu $HotfixSha) : retour a l'etat d'avant." }
+Say "correctif depose : $HotfixLive (sha256 $($HotfixLiveSha.Substring(0, 16)))"
 
 # --- 6b. Deploiement du restore script (section 8e : lien au boot) ------------------------
 # Le conteneur relit /opt/data/restore-config.sh a CHAQUE boot (cont-init.d 013).
@@ -423,6 +549,114 @@ if (Test-Path $RepoRestore) {
     Say "ATTENTION : restore-config.sh introuvable dans $PSScriptRoot - lien NON pose au boot"
 }
 
+# --- 6c. PORTE : l'ouvreur REEL de l'image accepte-t-il ce lien, sous l'uid de la passerelle ? --
+# Mesure 26/12 (tir 3) : le conteneur a ete recree sur un lien que l'ouvreur refusait ; la
+# passerelle a plante 36 fois et le repli n'est venu qu'a 900 s. Ici, conteneur ARRETE, on demande
+# a l'image elle-meme : (1) son predicat sur le lien (`_is_operator_store_link`, celui de
+# l'ouvreur) ; (2) une ouverture PUIS une fermeture reelles du store a travers le lien -- celles
+# d'une commande CLI lancee bot arrete. Un echec = retour arriere immediat.
+$gateSh = @'
+#!/bin/sh
+# PORTE de la migration (hermes-migrate-state-db-volume.ps1, etape 6c). Ce conteneur auxiliaire rejoue
+# ce que le boot fera vraiment -- dans SA couche, conteneur de production ARRETE : le boot applique le
+# correctif par la section 8d-bis du restore script depose (cont-init tourne en root), puis la passerelle
+# (uid hermes) ouvre le store a travers le lien. Rien n'est ecrit sur le volume /opt/data.
+DATA="$1"; STATE="$2"; PRE_SHA="$3"; HF_SHA="$4"; RR=/opt/hermes/gateway/run_runtime.py
+echo "== restore script depose : syntaxe + marqueurs"
+if ! bash -n "$DATA/restore-config.sh"; then
+    echo "PORTE REFUSEE : bash -n a echoue sur $DATA/restore-config.sh (le boot le rejoue sous set -e)"
+    exit 10
+fi
+if ! grep -q '^# 8d-bis' "$DATA/restore-config.sh" || ! grep -q '^_hf_apply2 run_runtime.py ' "$DATA/restore-config.sh"; then
+    echo "PORTE REFUSEE : section 8d-bis absente du restore script depose"
+    exit 10
+fi
+echo "bash -n : OK ; section 8d-bis presente"
+echo "== repetition de la section 8d-bis (texte du script depose) sur le fichier de l'image de CE conteneur"
+HF2_BLOCK=$(sed -n '/^# 8d-bis/,/^_hf_apply2 run_runtime.py /p' "$DATA/restore-config.sh")
+if [ -z "$HF2_BLOCK" ]; then
+    echo "PORTE REFUSEE : bloc 8d-bis illisible dans le restore script depose"
+    exit 10
+fi
+DATA="$DATA" eval "$HF2_BLOCK"
+RR_NOW=$(sha256sum "$RR" | cut -d' ' -f1)
+echo "sha256 de $RR apres application : $RR_NOW"
+if [ "$RR_NOW" != "$HF_SHA" ]; then
+    echo "PORTE REFUSEE : le correctif 20261226 ne s'est pas applique (sha256 $RR_NOW, attendu $HF_SHA, avant correctif $PRE_SHA)"
+    exit 7
+fi
+echo "== porte sous l'uid de la passerelle"
+exec /command/s6-setuidgid hermes python3 /work/gate.py "$DATA/state.db" "$STATE/state.db" "$DATA" "$PRE_SHA" "$HF_SHA"
+'@
+$gatePy = @'
+import os, sys
+sys.stderr = sys.stdout
+link, target, data, pre_sha, hf_sha = sys.argv[1:6]
+sys.path.insert(0, "/opt/hermes")
+os.chdir("/opt/hermes")
+os.environ["HERMES_HOME"] = data
+from pathlib import Path
+p = Path(link)
+try:
+    st = os.lstat(p)
+    ts = os.stat(p)
+except OSError as e:
+    print("PORTE REFUSEE : lien ou cible illisible : %s" % e)
+    sys.exit(3)
+if os.path.realpath(str(p)) != os.path.realpath(target):
+    print("PORTE REFUSEE : le lien resout vers %s, attendu %s" % (os.path.realpath(str(p)), target))
+    sys.exit(3)
+try:
+    from persistence.sqlite._state.dbfile import _is_operator_store_link
+    ok = _is_operator_store_link(p, st)
+except Exception as e:
+    print("PORTE REFUSEE : predicat de l'image introuvable : %s: %s" % (type(e).__name__, e))
+    sys.exit(4)
+print("PORTE : uid=%d lien_uid=%d cible_uid=%d predicat_ouvreur=%s" % (os.geteuid(), st.st_uid, ts.st_uid, ok))
+if not ok:
+    print("PORTE REFUSEE : l'ouvreur du store refuse ce lien (lien et cible doivent appartenir a l'uid %d)" % os.geteuid())
+    sys.exit(3)
+# Le module TEL QUE le boot le laissera dans l'image : gate.sh vient d'y appliquer la section 8d-bis.
+# Charge seul (pas d'import du paquet gateway : aucune passerelle ne demarre ici).
+t = Path("/opt/hermes/gateway/run_runtime.py")
+try:
+    src = t.read_text(encoding="utf-8")
+    ns = {"__name__": "hf26_gate_run_runtime", "__file__": str(t)}
+    exec(compile(src, str(t), "exec"), ns)
+    trusted = bool(ns["_hf26_operator_store_link"](p))
+except Exception as e:
+    print("PORTE REFUSEE : le module gateway/run_runtime.py de l'image n'est pas chargeable ou sans _hf26_operator_store_link : %s: %s" % (type(e).__name__, str(e)[:200]))
+    sys.exit(7)
+print("PORTE : marque du correctif dans l'image : %s ; controle d'autorite : ce store est reconnu comme lien de l'operateur = %s" % ("oui" if "HOTFIX (seat/ai-01, 2026-12-26)" in src else "NON", trusted))
+if not trusted:
+    print("PORTE REFUSEE : le controle d'autorite de l'image refuserait ce store (dossier resolu != home)")
+    sys.exit(7)
+try:
+    from persistence_assembly import open_persistence, profile_scope
+    handle = open_persistence(profile_scope(home=Path(data)), eager=True)
+    handle.close()
+except Exception as e:
+    print("PORTE REFUSEE : ouverture du store a travers le lien : %s: %s" % (type(e).__name__, str(e)[:200]))
+    sys.exit(5)
+with open(p, "rb") as f:
+    f.seek(16)
+    b = f.read(4)
+print("PORTE : ouverture puis fermeture du store OK par le lien ; en-tete octets 18-19 = %d %d" % (b[2], b[3]))
+if (b[2], b[3]) != (2, 2):
+    print("PORTE REFUSEE : la copie n'est pas en WAL")
+    sys.exit(6)
+print("PORTE : OK")
+'@
+Write-Utf8NoBom -Path (Join-Path $Evidence "gate.sh") -Text ($gateSh -replace "`r", "")
+Write-Utf8NoBom -Path (Join-Path $Evidence "gate.py") -Text $gatePy
+$gateOut = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" -v "${Evidence}:/work:ro" $Image -c "sh /work/gate.sh '$DataMount' '$StateMount' '$RunRuntimePreSha' '$HotfixSha'" | Out-String)
+$gateRc = $LASTEXITCODE
+Write-Utf8NoBom -Path (Join-Path $Evidence "gate.txt") -Text ("exit=" + $gateRc + "`n" + $gateOut)
+Say ("porte : " + ($gateOut.Trim() -replace "\r?\n", " | "))
+if ($gateRc -ne 0 -or $gateOut -notmatch 'PORTE : OK') {
+    throw "PORTE REFUSEE (code $gateRc) : le boot refuserait la disposition posee. Retour a l'etat d'avant. Derniere ligne : $(($gateOut.Trim() -split '\r?\n')[-1])"
+}
+
 # --- 7. Recreation du conteneur ---------------------------------------------------------
 Step "recreation du conteneur avec le volume en plus"
 docker rm $ContainerName | Out-Null
@@ -441,12 +675,28 @@ Say "conteneur demarre"
 # arriere-plan (08:46:25Z -> 08:48:33Z).
 Step "attente de la passerelle (lignes ecrites apres le redemarrage)"
 $deadline = (Get-Date).AddSeconds($GatewayWaitSeconds)
-$up = $false; $telegram = $false
+$up = $false; $telegram = $false; $crashes = @()
+# Une entree `asyncio.run.exception` du journal de sortie : la ligne JSON porte le tag puis `exc_repr`.
+$rxCrash = '"tag":\s*"asyncio\.run\.exception"[^\r\n]*?"exc_repr":\s*"((?:[^"\\]|\\.)*?)"'
 while ((Get-Date) -lt $deadline) {
-    $newGw = Get-NewLogText -Path $gwLog -Offset $gwOffset
+    $newGw = Get-NewLogTextInCtn -Name $LogGw -Offset $gwOffset
     if ($newGw -match "Cron scheduler will tick") { $up = $true }
     if ($newGw -match "Telegram polling confirmed healthy") { $telegram = $true }
     if ($up -and $telegram) { break }
+    if (-not $up) {
+        # Retour arriere TOT (mesure 26/12, tir 3 ; proposition de Maintenance) : une passerelle qui
+        # leve deux exceptions non rattrapees apres sa recreation est en boucle -- le tir 3 en a leve
+        # 36 en 14 min, le repli n'est venu qu'a la borne. Un demarrage sain n'en leve aucune
+        # (mesure 26/12 18:04Z : 0 sur les 108 autres demarrages du journal).
+        $newDiag = Get-NewLogTextInCtn -Name $LogDiag -Offset $diagOffset
+        $crashes = @([regex]::Matches($newDiag, $rxCrash) | ForEach-Object {
+            $c = $_.Groups[1].Value
+            if ($c.Length -gt 200) { $c.Substring(0, 200) } else { $c }
+        })
+        if ($crashes.Count -ge 2) {
+            throw ("La passerelle a leve " + $crashes.Count + " exceptions non rattrapees apres sa recreation (premiere : " + $crashes[0] + ") : retour a l'etat d'avant. Lire gateway.log, errors.log, gateway-exit-diag.log.")
+        }
+    }
     Start-Sleep -Seconds 15
 }
 if (-not $up) {
@@ -465,6 +715,11 @@ if ($lockPid) {
     $ownerAlive = ($LASTEXITCODE -eq 0)
 }
 Say "proprietaire declare (gateway.lock) : pid $lockPid, vivant : $ownerAlive"
+
+# Exceptions non rattrapees depuis la recreation, relues une derniere fois apres la stabilite : celles
+# d'APRES l'atteinte de l'ordonnanceur comptent aussi dans le bilan.
+$crashesFinal = @([regex]::Matches((Get-NewLogTextInCtn -Name $LogDiag -Offset $diagOffset), $rxCrash))
+Say "exceptions non rattrapees de la passerelle depuis la recreation : $($crashesFinal.Count) (retour arriere automatique a partir de 2 avant l'ordonnanceur)"
 
 $mode2 = (docker exec $ContainerName sh -c "head -c 20 '$DataMount/state.db' | od -An -tu1 | tr -s ' '").Trim()
 Say "en-tete de la base vue du conteneur (octets 18-19 = 2 => WAL) : $mode2"
@@ -488,13 +743,18 @@ Write-Host $walFiles
 # Preuve 2 - l'avertissement que la passerelle ecrit a chaque ouverture d'une base sur
 # un montage cross-VM (sqlite_support, mesure le 24/12 a 08:45Z). Apres migration il doit
 # disparaitre pour state.db et RESTER pour les bases non migrees (temoin positif).
-$newErr = Get-NewLogText -Path $errLog -Offset $errOffset
+$newErr = Get-NewLogTextInCtn -Name $LogErr -Offset $errOffset
 $rx = '(?m)^\S+ \S+ WARNING hermes_state: (?<label>[^:]+): database directory is on a cross-VM filesystem'
 $labels = @([regex]::Matches($newErr, $rx) | ForEach-Object { $_.Groups['label'].Value } | Sort-Object -Unique)
 $stateWarned = $labels -contains "state.db"
 Say ("avertissements cross-VM du nouveau boot : " + $(if ($labels.Count) { $labels -join " | " } else { "(aucun)" }))
 $walHeld = $fdOut -match 'state\.db-wal'
 $walSeen = ($resolved -eq "$StateMount/state.db") -and (-not $stateWarned) -and $labels.Count -gt 0 -and $walHeld -and $ownerAlive
+
+# Le lien est-il a la passerelle, le correctif a-t-il ete applique au boot ?
+$linkUid = (docker exec $ContainerName sh -c "stat -c %u '$DataMount/state.db'" | Out-String).Trim()
+$hfMarkers = (docker exec $ContainerName sh -c "grep -c 'HOTFIX (seat/ai-01, 2026-12-26)' /opt/hermes/gateway/run_runtime.py" | Out-String).Trim()
+Say "lien vu du conteneur : proprietaire uid $linkUid (passerelle : uid $HermesUid) ; marque du correctif dans gateway/run_runtime.py : $hfMarkers ligne(s)"
 
 $verdict = if ($walSeen) { "WAL VU PAR LA PASSERELLE" } else { "NON PROUVE (le bot tourne ; ne pas presenter la contention comme reparee)" }
 Write-Utf8NoBom -Path (Join-Path $Evidence "after.txt") -Text (@(
@@ -503,6 +763,10 @@ Write-Utf8NoBom -Path (Join-Path $Evidence "after.txt") -Text (@(
     "image=$Image"
     "volume=$StateVolume"
     "link=$DataMount/state.db -> $StateMount/state.db"
+    "gateway_uid=$HermesUid"
+    "link_uid=$linkUid"
+    "hotfix_20261226_marker_lines=$hfMarkers"
+    "store_exceptions_after_recreate=$($crashesFinal.Count)"
     "resolved=$resolved"
     "old_base=$Old"
     "gateway_scheduler_up=$up"
