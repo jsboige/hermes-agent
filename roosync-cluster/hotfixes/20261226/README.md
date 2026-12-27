@@ -181,14 +181,25 @@ hotfix — or land the change upstream — **before** switching a migrated seat 
 migration script refuses to start (before any stop) on an image whose file is neither the pre-hotfix
 nor the hotfixed sha256; the gate refuses a deployed hotfix that does not apply.
 
+## Status on the seat
+
+- **Migration done by tir 4 (2026-12-27, 13:06:26Z → 13:10:01Z): `verdict=WAL VU PAR LA PASSERELLE`,
+  `store_exceptions_after_recreate=0`.** The hotfix was applied at the recreated container's boot
+  (`hotfix_20261226_marker_lines=2`, `run_runtime.py` = `e735aac6…`); the link, its uid and the
+  opener's predicate passed the script's gate before the recreate (`gate.txt`: « PORTE : OK »).
+  Telegram was cut 2 min 0 s. Verified independently, read-only, at 13:49Z: the gateway pid holds
+  the `-wal` and `-shm` files, `state.db` is absent from the boot's cross-VM WARNING labels.
+  `docs/SEAT-AI-01.md`, section « 2026-12-27 13:10Z ».
+- Attempt 4 had been prepared as follows — the three conditions set by the coordinator
+  (roo-extensions #5843: pauses that survive the stop, the target lane's inbox read before the
+  gesture, the real opener tested) are enforced by `hermes-migrate-state-db-volume.ps1` and were
+  rehearsed on scratch copies by `hermes-migration-rehearsal.ps1` (section above).
+
 ## Still open
 
-- On the seat itself: migration **not done**, contention **not repaired** (tir 3 rolled back).
-  Attempt 4 is prepared: the three conditions set by the coordinator (roo-extensions #5843 — pauses
-  that survive the stop, the target lane's inbox read before the gesture, the real opener tested) are
-  enforced by `hermes-migrate-state-db-volume.ps1` and rehearsed on scratch copies by
-  `hermes-migration-rehearsal.ps1` (section above and `docs/SEAT-AI-01.md`, 27/12).
-- The failure rate has to be re-measured on ≥ 30 min of real runs after a real tir.
+- The 24 h re-measure of the failure rate (first reading at 44 min: 4 runs, 0 store failure; the
+  patience rate had already fallen to 0 before the migration, so the sample shows no regression,
+  not a measured gain).
 - Five other stores stay in DELETE mode on the Windows mount.
 
 ## Upstream proposal
