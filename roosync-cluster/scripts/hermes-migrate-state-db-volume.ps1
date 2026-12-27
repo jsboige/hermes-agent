@@ -1,6 +1,6 @@
-# hermes-migrate-state-db-volume.ps1 — Tir de la migration de `state.db` hors du montage 9p
+# hermes-migrate-state-db-volume.ps1 - Tir de la migration de `state.db` hors du montage 9p
 #
-# Pourquoi (mesuré, 23-24/12) : la base fait 1,3 Go sur le montage Windows (9p/drvfs),
+# Pourquoi (mesure, 23-24/12) : la base fait 1,3 Go sur le montage Windows (9p/drvfs),
 # SQLite y est donc force en `journal_mode=delete` => lecture et ecriture se disputent
 # le meme verrou exclusif (17 echecs de patience d'ecriture en 3 h 35 le 23/12, 1 run
 # cron tue). La cause est le MONTAGE, pas un bug de plus.
@@ -62,7 +62,9 @@
 #     l'image sur le lien pose, puis ouverture et fermeture reelles du store a travers le lien.
 #     Un refus coute quelques secondes d'arret, pas une boucle ;
 #   - arret de l'attente des que la passerelle a leve 2 exceptions apres la recreation (proposition
-#     de Maintenance) : le tir 3 aurait ete replie en ~2 min au lieu de 15 ;
+#     de Maintenance) : en repetition, la variante ELOOP est repliee par le script en 96 s, quand
+#     le tir 3 avait attendu ses 900 s avant de se replier ; duree non mesuree sur le siege de
+#     production, dont le demarrage est plus lent ;
 #   - les journaux de la passe de verification sont lus DANS le conteneur : la vue de l'hote peut
 #     rester en retard sur un fichier tenu ouvert (mesure 26/12 16:58Z) ;
 #   - les sidecars d'une copie PRECEDENTE du volume (-wal, -shm) sont ecartes avant la copie : un
@@ -70,9 +72,60 @@
 #   - preconditions sans geste : sha256 du fichier d'image a corriger, du correctif, marqueurs du
 #     restore script, uid de la passerelle.
 #
+# Durci le 27/12 pour le tir 4 - conditions posees par le coordinateur (roo-extensions #5843 :
+# la lane qui tire ecrit les trois preuves avant la coupe). En -Apply le script refuse de
+# demarrer, et refuse encore a l'instant d'arret, tant que l'une manque :
+#   (i)  PAUSES QUI SURVIVENT A L'ARRET. Mesure 27/12 : la section 5 du restore script, jouee a
+#        chaque boot, remet en service tout job en pause dont `paused_reason` ne commence pas par
+#        `operator-hold:` -- c'est elle qui a efface les pauses du 26/12 au boot suivant le repli.
+#        Le script exige ces pauses sur les jobs longs (-HoldJobIds), posees par la lane cible
+#        (hermes-hold-jobs.ps1), les relit apres le redemarrage (preuve `holds_survived_stop`),
+#        les leve en fin de tir reussi (sauf -KeepHolds), apres un retour arriere, et apres un
+#        refus avant l'arret (rien n'est alors laisse en place) ;
+#   (ii) BOITE DE LA LANE CIBLE LUE AVANT LE GESTE. La raison des pauses porte `inbox-lu=<UTC>`
+#        (instant de la derniere lecture de sa boite, atteste par la lane cible). Le script relit
+#        la boite de la lane cible par le bus (lecture seule, `as:` d'une lane de confiance) : une
+#        lettre du tireur, ou HIGH/URGENT, plus recente que cet instant = refus. Bus illisible,
+#        ou boite rendue differente de la lane cible = refus ;
+#   (iii) OUVREUR REEL TESTE. -OpenerProof : le fichier de resultat d'une repetition reussie sur
+#        la vraie image (hermes-migration-rehearsal.ps1), portant le sha256 de CE script et l'id
+#        de CETTE image -- la preuve est liee au TEXTE du script et a l'image. Le sha256 est celui
+#        du texte SANS ses retours chariot : le depot impose `*.ps1 text eol=crlf` (.gitattributes),
+#        un checkout neuf porte donc des CRLF ou la copie de travail de la lane porte des LF --
+#        memes caracteres, autres octets (mesure 27/12 03:10Z : i/lf w/lf, attr eol=crlf). La
+#        preuve suit le script, pas l'agencement de fins de ligne d'un checkout.
+#        La repetition elle-meme (-Rehearsal, refuse sur le siege de production) est ce qui la produit.
+# Le texte qu'une passe ecrit pour `sh` (gate.sh) est ecrit sans ses CR ; celui qu'elle ecrit pour
+# python (probe.py, wal.py, gate.py) supporte les deux fins de ligne.
+#
+# Lisibilite au moment du tir (mesure 27/12, serie de 02:30Z) : la ligne de levee d'une pause
+# portait 600 caracteres de bruit par job. L'image ecrit un avertissement sur sa sortie erreur a
+# chaque appel de son CLI ; sous Windows PowerShell 5.1, `2>&1` en fait des ErrorRecord. La ligne
+# ne garde plus que la sortie standard et le code ; la sortie erreur n'est jointe qu'a un code non nul.
+#
+# Reluse des montages d'un conteneur recree (mesure 27/12, serie de 03:12Z) : Docker Desktop rend
+# une source Windows tantot `C:\chemin`, tantot sa forme interne `/run/desktop/mnt/host/c/chemin`
+# (intermittent). Les deux sont ramenees a la forme Windows avant comparaison ; le refus reste
+# entier pour tout autre dossier. Mesure : 2 recreations correctes refusees sur 4 dans la serie de
+# 03:12Z ; sur les 15 recreations du chemin de migration faites avant ce correctif, 13 avaient rendu
+# la forme Windows et 2 la forme VM. La ligne "conteneur demarre" porte la forme RENTREE par Docker
+# et la forme comparee : l'evidence d'un tir dit laquelle Docker a rendue.
+# Un mutex nomme : deux lancements simultanaires feraient deux arrets.
+#
 # Usage :
-#   .\hermes-migrate-state-db-volume.ps1            # plan, rien n'est arrete
-#   .\hermes-migrate-state-db-volume.ps1 -Apply    # le geste
+#   .\hermes-migrate-state-db-volume.ps1            # plan, rien n'est arrete ; dit ce qu'il reste a satisfaire
+#   .\hermes-migrate-state-db-volume.ps1 -Apply -OpenerProof <fichier de resultat d'une repetition reussie>
+#                                                  # le geste : refuse de demarrer (et refuse a l'instant d'arret)
+#                                                  # tant qu'une des trois conditions du tir 4 manque
+# Protocole du tir 4 (roo-extensions #5843) :
+#   1. repetition sur copie de travail : hermes-migration-rehearsal.ps1 -Apply -Variant ok
+#      -> rehearsal-result.txt (variant, verdict, sha256 du script, id de l'image) ;
+#   2. le tireur nomme T (>= 10 min) a la lane cible ; la lane cible lit SA boite, pose les pauses
+#      (hermes-hold-jobs.ps1 -Action pose -InboxLu <instant de sa lecture>), les relit, et ecrit au
+#      tireur: pauses posees ;
+#   3. a partir de la, le tireur n'ecrit PLUS rien a la lane cible avant le verdict : toute lettre du
+#      tireur (ou HIGH/URGENT) plus recente que la lecture attestee annule le tir, par construction ;
+#   4. le tireur lance -Apply -OpenerProof <fichier>. Sans les pauses posees : refus, rien n'est arrete.
 param(
     [switch]$Apply,
     [string]$ContainerName = "hermes",
@@ -82,10 +135,42 @@ param(
     [string]$DataMount = "/opt/data",
     [string]$BackupRoot = "",
     [int]$QuietWaitSeconds = 2400,
-    [int]$GatewayWaitSeconds = 900
+    [int]$GatewayWaitSeconds = 900,
+    [string[]]$HoldJobIds = @("hermes-pr-review-ai01", "99adb22edff5", "hermes-cluster-tour-ai01"),
+    [switch]$KeepHolds,
+    [string]$TargetLane = "myia-ai-01:hermes-agent",
+    [string]$LauncherLane = "myia-ai-01:Maintenance",
+    [string]$BusUrl = "http://127.0.0.1:9090/roo-state-manager/mcp",
+    [string]$OpenerProof = "",
+    [int]$OpenerProofMaxAgeHours = 72,
+    [int]$HoldMaxAgeMinutes = 120,
+    [switch]$Rehearsal
 )
 
 $ErrorActionPreference = "Stop"
+# Les ids des jobs longs sont inseres tels quels dans une commande shell (levee des pauses) :
+# seuls les caracteres d'un id de job du bot y sont admis.
+foreach ($id in $HoldJobIds) {
+    if ("$id" -notmatch '^[A-Za-z0-9_.-]+$') { throw "HoldJobIds : id refusable dans une commande shell : '$id' - rien n'est fait." }
+}
+if ($HoldJobIds.Count -eq 0) { throw "HoldJobIds : la liste des jobs longs a mettre en pause est vide - rien n'est fait." }
+# Un seul script a la fois sur un meme conteneur : deux lancements simultanaires (une relance
+# pendant l'attente d'un moment calme) feraient deux arrets. Un mutex abandonne (processus tue)
+# est pris comme libre.
+$Mutex = New-Object System.Threading.Mutex($false, "Global\hermes-state-db-migration-$ContainerName")
+$ownsMutex = $false
+try { $ownsMutex = $Mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsMutex = $true }
+if (-not $ownsMutex) { throw "Une autre instance de ce script travaille deja sur $ContainerName : rien n'est fait." }
+# La repetition produit la preuve d'ouvreur, elle ne peut pas l'exiger : l'exemption vaut sur une
+# copie de travail seulement -- jamais sur le siege de production.
+$RehearsalOk = $false
+if ($Rehearsal) {
+    $prodHome = "$env:USERPROFILE\.hermes"
+    if ($ContainerName -eq "hermes" -or $VolumePath.TrimEnd('\') -ieq $prodHome.TrimEnd('\')) {
+        throw "-Rehearsal est refuse sur le siege de production (conteneur hermes / $prodHome) : la condition (iii) s'y applique."
+    }
+    $RehearsalOk = $true
+}
 # VolumePath et BackupRoot ne sont des parametres que pour les repetitions sur copie de travail
 # (meme script, home et preuves de travail) ; vides = valeurs du siege.
 if (-not $VolumePath) { $VolumePath = "$env:USERPROFILE\.hermes" }
@@ -100,7 +185,7 @@ function Step { param([string]$Text) Write-Host ("- " + $Text) }
 
 # --- runs en cours du bot (executions.db, lecture seule) --------------------------------
 function Get-RunningRuns {
-    $py = "import sqlite3;c=sqlite3.connect(r'file:$VolumePath\cron\executions.db?mode=ro',uri=True);" +
+    $py = "import sqlite3;c=sqlite3.connect(r'file:${VolumePath}\cron\executions.db?mode=ro',uri=True);" +
           "print(c.execute('select count(*) from executions where status=?',('running',)).fetchone()[0])"
     $out = & python -c $py 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $out) { return -1 }
@@ -156,6 +241,263 @@ function Get-NewLogTextInCtn {
     return $text
 }
 
+# --- Conditions du tir 4 (roo-extensions #5843) ---------------------------------------------
+# Ce bloc lit sans rien modifier : jobs.json (le fichier du planificateur, jamais la base), le
+# jeton du bus (lu, jamais affiche), la boite de la lane cible (lue, jamais marquee). Seule
+# `Resume-Holds` agit : elle leve les pauses par l'interface du bot lui-meme.
+
+# Un instant UTC, quelle que soit sa forme : texte ISO 8601 (le JSON du bus), ou DateTime /
+# DateTimeOffset deja construits par ConvertFrom-Json (selon le PowerShell) ; sinon $null.
+function ConvertTo-UtcInstant {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value }
+    if ($Value -is [DateTime]) { return ([DateTimeOffset]$Value).ToUniversalTime() }
+    $text = "$Value".Trim()
+    if (-not $text) { return $null }
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    $v = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($text, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$v)) { return $v }
+    # .NET Framework peut refuser une fraction a plus de 3 chiffres : precision a la seconde.
+    $t2 = ($text -replace '\.\d+(?=[Zz]|[+-]\d\d:?\d\d)$)', '')
+    if ([DateTimeOffset]::TryParse($t2, [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$v)) { return $v }
+    return $null
+}
+
+# Les pauses des jobs longs. Completes = chaque job attendu est present, `enabled` faux, avec une
+# raison debutant par `operator-hold:` (celle que le restore script garde au boot) et portant
+# `inbox-lu=<UTC>`, le meme instant pour tous. `Held` : les ids en pause operator-hold: (ceux
+# que ce tir peut lever). L'anciennete de la lecture attestee n'est pas jugee ici.
+function Get-HoldState {
+    $st = @{ Ok = $false; Complete = $false; InboxLu = $null; Rows = @(); Held = @(); JobsFile = (Join-Path $VolumePath "cron\jobs.json") }
+    $jobs = @()
+    $buf = New-Object byte[] 0
+    $read = 0
+    try {
+        $fs = [System.IO.File]::Open($st.JobsFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $buf = New-Object byte[] $fs.Length
+            while ($read -lt $buf.Length) { $n = $fs.Read($buf, $read, $buf.Length - $read); if ($n -le 0) { break }; $read += $n }
+        } finally { $fs.Dispose() }
+        $jobs = @(([System.Text.Encoding]::UTF8.GetString($buf, 0, $read) | ConvertFrom-Json).jobs)
+    } catch { $st.Rows = @("jobs.json illisible (" + $st.JobsFile + ") : " + $_.Exception.Message); return $st }
+    $ok = $true
+    $lus = @()
+    foreach ($id in $HoldJobIds) {
+        $j = @($jobs | Where-Object { "$($_.id)" -eq "$id" })
+        if ($j.Count -eq 0) { $ok = $false; $st.Rows += "$id | ABSENT de jobs.json"; continue }
+        $reason = "$($j[0].paused_reason)"
+        $held = ($j[0].enabled -eq $false) -and $reason.StartsWith("operator-hold:")
+        $lu = $null
+        if ($reason -match 'inbox-lu=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)') { $lu = ConvertTo-UtcInstant $Matches[1] }
+        if ($held) { $st.Held += "$id" } else { $ok = $false }
+        if ($lu) { $lus += $lu } else { $ok = $false }
+        $st.Rows += ("{0} | enabled={1} | state={2} | pause operator-hold={3} | lecture attestee={4}" -f $id, $j[0].enabled, $j[0].state,
+            $(if ($held) { "oui" } else { "NON" }), $(if ($lu) { $lu.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ") } else { "NON" }))
+    }
+    if ($lus.Count -gt 0) {
+        $first = $lus[0]
+        foreach ($x in $lus) { if ($x -ne $first) { $ok = $false; $st.Rows += "REFUS : les pauses ne portent pas le meme instant de lecture" } }
+        $st.InboxLu = $first
+    }
+    $st.Complete = $ok
+    $st.Ok = $ok
+    return $st
+}
+
+# Les derniers messages de la boite de la lane CIBLE, par le bus (lecture seule). Le bearer seul
+# rend la boite du processus hote ; `as:` n'est honore que pour une lane de confiance -- la boite
+# rendue est controlee contre la lane attendue (mesure 27/12 : la route rend bien celle de
+# myia-ai-01:hermes-agent). Rien du jeton n'est ecrit ni affiche.
+function Get-TargetInbox {
+    param($InboxLu, [int]$PerPage = 20, [int]$MaxPages = 10)
+    $res = @{ Ok = $false; Error = ""; Messages = @(); Total = 0; Pages = 0 }
+    $sec = Join-Path $VolumePath ".env.secrets"
+    if (-not (Test-Path -LiteralPath $sec)) { $res.Error = "jeton du bus absent ($sec)"; return $res }
+    $bearer = $null
+    try {
+        foreach ($line in [System.IO.File]::ReadAllLines($sec)) {
+            if ($line -match '^\s*MCP_AUTH_TOKEN\s*=\s*"?(.+?)"?\s*$') { $bearer = $Matches[1]; break }
+        }
+    } catch { $res.Error = "jeton du bus illisible"; return $res }
+    if (-not $bearer) { $res.Error = "MCP_AUTH_TOKEN absent de $sec"; return $res }
+    $headers = @{ Authorization = "Bearer $bearer"; Accept = "application/json, text/event-stream" }
+    $initBody = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"hermes-migration","version":"1.0"}}}'
+    try {
+        $init = Invoke-WebRequest -Uri $BusUrl -Method Post -Headers $headers -Body $initBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+        $sid = $null
+        foreach ($k in @($init.Headers.Keys)) { if ("$k" -ieq "mcp-session-id") { $sid = $init.Headers[$k]; break } }
+        if ($sid) {
+            $headers["mcp-session-id"] = "$sid"
+            $null = Invoke-WebRequest -Uri $BusUrl -Method Post -Headers $headers -Body '{"jsonrpc":"2.0","method":"notifications/initialized"}' -ContentType "application/json" -UseBasicParsing -TimeoutSec 10 -ErrorAction SilentlyContinue
+        }
+    } catch { $res.Error = "bus injoignable ($BusUrl) : " + $_.Exception.Message; return $res }
+    # La boite se lit par pages, de la plus recente : on s'arrete des qu'une lettre est plus ancienne
+    # que la lecture attestee. Tout ce qui est plus recent doit avoir ete vu (un tireur ne se cache
+    # pas derriere une vague de rapports de workers) : borne atteinte sans avoir trouve de lettre
+    # deja lue = refus.
+    $reached = $false
+    for ($page = 1; $page -le $MaxPages; $page++) {
+        $callJson = @{ jsonrpc = "2.0"; id = (1 + $page); method = "tools/call"; params = @{ name = "roosync_messages"; arguments = @{
+                    action = "inbox"; status = "all"; format = "json"; per_page = $PerPage; page = $page; as = $TargetLane } } } | ConvertTo-Json -Depth 8 -Compress
+        $content = ""
+        try {
+            $resp = Invoke-WebRequest -Uri $BusUrl -Method Post -Headers $headers -Body ([System.Text.Encoding]::UTF8.GetBytes($callJson)) -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+            $content = if ($resp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($resp.Content) } else { "$($resp.Content)" }
+        } catch { $res.Error = "bus injoignable ($BusUrl, page $page) : " + $_.Exception.Message; return $res }
+        if ($content -match '"isError"\s*:\s*true') { $res.Error = "le bus a rendu un resultat d'erreur (page $page)"; return $res }
+        if ($content -match "(^|\n)data:\s*\{") {
+            $content = ((@($content -split "`n" | Where-Object { $_ -match "^data:\s*(\{.*)$" })[-1]) -replace "^data:\s*", "")
+        }
+        $text = $null
+        try { $text = [string]($content | ConvertFrom-Json).result.content[0].text } catch { $res.Error = "reponse du bus illisible (page $page)"; return $res }
+        $a = $text.IndexOf("{"); $b = $text.LastIndexOf("}")
+        if ($a -lt 0 -or $b -le $a) { $res.Error = "JSON introuvable dans le texte du resultat du bus (page $page)"; return $res }
+        $inner = $null
+        try { $inner = $text.Substring($a, $b - $a + 1) | ConvertFrom-Json } catch { $res.Error = "JSON du resultat du bus illisible (page $page)"; return $res }
+        $box = "$($inner.machine_id):$($inner.workspace_id)"
+        if ($box -ne $TargetLane) { $res.Error = "le bus a rendu la boite de $box, attendue : $TargetLane (as: non honore)"; return $res }
+        $msgs = @($inner.messages)
+        if ($page -eq 1) { $res.Total = $inner.total }
+        if ($msgs.Count -eq 0) { $reached = $true; break }
+        $res.Messages += $msgs
+        $res.Pages = $page
+        $oldest = ConvertTo-UtcInstant $msgs[-1].timestamp
+        if ($oldest -and -not ($oldest -gt $InboxLu)) { $reached = $true; break }
+        if ($msgs.Count -lt $PerPage) { $reached = $true; break }
+    }
+    if (-not $reached) { $res.Error = "plus de $($MaxPages * $PerPage) lettres plus recentes que la lecture attestee : la boite n'a pas pu etre lue en entier"; return $res }
+    $res.Ok = $true
+    return $res
+}
+
+# Lettres que la lane cible n'a pas pu lire : plus recentes que sa derniere lecture attestee, ET
+# venant du tireur OU de priorite HIGH/URGENT (de qui que ce soit). Les rapports de workers et les
+# autres messages MEDIUM/LOW adresses a la machine ne bloquent pas.
+function Get-InboxBlocking {
+    param($Inbox, $InboxLu)
+    $b = @()
+    foreach ($m in $Inbox.Messages) {
+        $ts = ConvertTo-UtcInstant $m.timestamp
+        if ($ts -and -not ($ts -gt $InboxLu)) { continue }
+        $fromLauncher = ("$($m.from)" -eq $LauncherLane)
+        $urgent = (@("HIGH", "URGENT") -contains "$($m.priority)")
+        if ($fromLauncher -or $urgent -or (-not $ts)) { $b += $m }
+    }
+    return ,$b
+}
+
+# Les trois conditions du tir 4, mesurees. `Lines` : ce que le tireur recopie dans ses preuves.
+function Get-Attempt4State {
+    $r = @{ Ok = $true; Lines = @(); Holds = $null; Blocking = @(); InboxError = ""; InboxCount = 0;
+        HoldOk = $false; InboxOk = $false; ProofOk = $false; ProofNote = ""; ScriptSha = ""; ImageId = "" }
+    $r.Holds = Get-HoldState
+    $r.Lines += ("(i) pauses qui survivent a l'arret : " + $HoldJobIds.Count + " jobs attendus (" + ($HoldJobIds -join ", ") + ")")
+    foreach ($l in $r.Holds.Rows) { $r.Lines += "    $l" }
+    $r.HoldOk = $r.Holds.Ok
+    if ($r.HoldOk) {
+        $age = ((Get-Date).ToUniversalTime() - $r.Holds.InboxLu.UtcDateTime).TotalMinutes
+        $r.Lines += ("    lecture de la boite attestee par les pauses : inbox-lu=" + $r.Holds.InboxLu.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ") + " (" + [math]::Round($age) + " min)")
+        if ($age -lt 0 -or $age -gt $HoldMaxAgeMinutes) { $r.HoldOk = $false; $r.Lines += "    REFUS : lecture attestee hors delai (entre 0 et $HoldMaxAgeMinutes min)" }
+    } else {
+        $r.Lines += "    A SATISFAIRE : chaque job doit exister, etre en pause, avec la meme raison debutant par ``operator-hold:`` et portant ``inbox-lu=<UTC>`` (hermes-hold-jobs.ps1 -Action pose)"
+    }
+    if ($r.Holds.Ok) {
+        $r.Lines += ("(ii) boite de la lane cible lue avant le geste : " + $TargetLane + " (tireur : " + $LauncherLane + ")")
+        $inbox = Get-TargetInbox -InboxLu $r.Holds.InboxLu
+        if (-not $inbox.Ok) {
+            $r.InboxError = $inbox.Error
+            $r.Lines += ("    REFUS : " + $inbox.Error)
+        } else {
+            $r.InboxCount = $inbox.Messages.Count
+            # Pas de @() ici : la fonction rend deja son tableau (return ,$b) ; @() l'emboite une
+            # seconde fois (PowerShell 5.1 et 7, mesure 27/12 01:52Z) et une liste VIDE lit alors
+            # 1 element -- faux refus a champs vides (repetition ok de 01:44Z).
+            $r.Blocking = Get-InboxBlocking -Inbox $inbox -InboxLu $r.Holds.InboxLu
+            $newer = 0
+            foreach ($m in $inbox.Messages) { $ts = ConvertTo-UtcInstant $m.timestamp; if (-not $ts -or $ts -gt $r.Holds.InboxLu) { $newer++ } }
+            $newest = "(aucun message)"
+            if ($r.InboxCount -gt 0) { $newest = "" + $inbox.Messages[0].timestamp + " de " + $inbox.Messages[0].from }
+            $r.Lines += ("    lue par le bus : " + $inbox.Pages + " page(s), " + $newer + " lettre(s) plus recente(s) que la lecture attestee ; plus recent : " + $newest)
+            if ($r.Blocking.Count -gt 0) {
+                foreach ($m in $r.Blocking) { $r.Lines += ("    REFUS : lettre non lue par la lane cible : " + $m.timestamp + " de " + $m.from + " (" + $m.priority + ") id=" + $m.id) }
+            } else { $r.Lines += "    aucune lettre du tireur, ni HIGH/URGENT, plus recente que la lecture attestee" }
+        }
+        $r.InboxOk = ($inbox.Ok -and $r.Blocking.Count -eq 0)
+    } else {
+        $r.Lines += "(ii) boite de la lane cible : non lue par ce script (pas de lecture attestee par les pauses)"
+    }
+    $r.ScriptSha = Get-TextSha256 -Path $PSCommandPath
+    $r.ImageId = "$(docker inspect --format '{{.Image}}' $ContainerName 2>$null)".Trim()
+    $shortImg = $r.ImageId; if ($shortImg.Length -gt 19) { $shortImg = $shortImg.Substring(0, 19) }
+    $r.Lines += ("(iii) ouvreur reel teste avec CE script sur CETTE image : sha256 " + $r.ScriptSha.Substring(0, 16) + ", image " + $shortImg)
+    if ($RehearsalOk) {
+        $r.ProofOk = $true
+        $r.ProofNote = "repetition"
+        $r.Lines += "    REPETITION : la preuve n'est pas exigee ici, c'est cette execution qui la produit"
+    } elseif (-not $OpenerProof) {
+        $r.Lines += "    A SATISFAIRE : -OpenerProof <fichier de resultat d'une repetition reussie : hermes-migration-rehearsal.ps1 -Apply -Variant ok>"
+    } elseif (-not (Test-Path -LiteralPath $OpenerProof)) {
+        $r.Lines += "    REFUS : fichier de preuve introuvable : $OpenerProof"
+    } else {
+        $pt = [System.IO.File]::ReadAllText($OpenerProof)
+        $pVerdict = ""; $pSha = ""; $pImg = ""; $pVariant = ""
+        if ($pt -match '(?m)^verdict=(.+)$') { $pVerdict = $Matches[1].Trim() }
+        if ($pt -match '(?m)^script_sha256=([0-9a-fA-F]{64})') { $pSha = $Matches[1].ToLower() }
+        if ($pt -match '(?m)^image_id=(\S+)') { $pImg = $Matches[1] }
+        if ($pt -match '(?m)^variant=(\S+)') { $pVariant = $Matches[1] }
+        $pAge = ((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $OpenerProof).LastWriteTimeUtc).TotalHours
+        $shortP = $pImg; if ($shortP.Length -gt 19) { $shortP = $shortP.Substring(0, 19) }
+        $r.Lines += ("    preuve : " + $OpenerProof + " (variant " + $pVariant + ", " + [math]::Round($pAge, 1) + " h)")
+        $r.Lines += ("    verdict=" + $pVerdict + " ; script=" + $(if ($pSha) { $pSha.Substring(0, 16) } else { "ABSENT" }) + " ; image=" + $(if ($pImg) { $shortP } else { "ABSENT" }))
+        if ($pVariant -ne "ok") { $r.Lines += "    REFUS : la preuve doit venir de la repetition du variant ok" }
+        elseif ($pVerdict -ne "WAL VU PAR LA PASSERELLE") { $r.Lines += "    REFUS : la repetition n'a pas etabli le WAL vu par la passerelle" }
+        elseif ($pSha -ne $r.ScriptSha) { $r.Lines += "    REFUS : la repetition a porte un AUTRE script (sha256 different) : refaire une repetition avec CE script" }
+        elseif ($r.ImageId -and $pImg -ne $r.ImageId) { $r.Lines += "    REFUS : la repetition a porte une AUTRE image que celle du conteneur" }
+        elseif ($pAge -gt $OpenerProofMaxAgeHours -or $pAge -lt 0) { $r.Lines += "    REFUS : preuve trop ancienne (max $OpenerProofMaxAgeHours h) ou datee dans le futur" }
+        else { $r.ProofOk = $true; $r.ProofNote = $OpenerProof }
+    }
+    $r.Ok = $r.HoldOk -and $r.InboxOk -and $r.ProofOk
+    return $r
+}
+
+# Leve, par l'interface du bot lui-meme (le CLI de l'image, comme la lane cible pour les poser),
+# les pauses de ce tir. Rend une ligne par job ; n'echoue jamais.
+function Resume-Holds {
+    $ErrorActionPreference = "Continue"
+    $lines = @()
+    foreach ($id in $HoldJobIds) {
+        # L'image ecrit un avertissement sur sa sortie erreur a chaque appel de son CLI ("install out
+        # of sync"). Sous Windows PowerShell 5.1, `2>&1` en fait des ErrorRecord : mis bout a bout
+        # avec la sortie standard, ils noient la ligne utile (mesure 27/12, serie de 02:30Z : 2 043
+        # caracteres pour trois levees reussies) et un lecteur au moment du tir y voit un echec.
+        # Seule la sortie standard est gardee ; la sortie erreur n'est jointe qu'a un code non nul.
+        # Le code de sortie est celui de docker : lui seul dit si la levee a eu lieu.
+        $errText = ""
+        $out = @(docker exec -u hermes -e HOME=$DataMount $ContainerName sh -c "/opt/hermes/.venv/bin/hermes cron resume $id" 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $errText = $errText + " " + $_.Exception.Message } else { "$_" }
+        })
+        $rc = $LASTEXITCODE
+        $text = ((($out -join " ") -replace "\s+", " ").Trim())
+        if ($rc -ne 0) { $text = $text + " ; erreur : " + (($errText -replace "\s+", " ").Trim()) }
+        $lines += ("    {0} : code {1} {2}" -f $id, $rc, $text)
+    }
+    return ,$lines
+}
+
+# Apres une recreation : attend la ligne d'ordonnanceur du NOUVEAU boot (attente bornee), pour ne pas
+# toucher jobs.json pendant que le boot le reecrit (section 5 du restore script).
+function Wait-GatewayScheduler {
+    param([long]$Offset, [int]$Seconds = 900)
+    $dl = (Get-Date).AddSeconds($Seconds)
+    while ((Get-Date) -lt $dl) {
+        $t = Get-NewLogTextInCtn -Name "gateway.log" -Offset $Offset
+        if ($t -match "Cron scheduler will tick") { return $true }
+        Start-Sleep -Seconds 10
+    }
+    return $false
+}
+
 # --- 0a. Empreinte par .NET + fonctions de module requises ---------------------------------
 # Mesure 26/12 (tir 2, 13:35:52Z) : lance par `Start-Process powershell.exe` depuis pwsh 7,
 # l'enfant herite le PSModulePath de pwsh 7 et `Get-FileHash` a ete introuvable -- APRES l'arret
@@ -169,8 +511,48 @@ function Get-Sha256Hex {
     try { return ([System.BitConverter]::ToString($sha.ComputeHash($fs))).Replace("-", "").ToLower() }
     finally { $fs.Dispose(); $sha.Dispose() }
 }
+# Empreinte d'IDENTITE d'un script texte : sha256 de ses octets SANS les CR. Le depot impose
+# `*.ps1 text eol=crlf` (.gitattributes) : un checkout neuf porte des CRLF, la copie de travail de
+# la lane des LF -- memes caracteres, autres octets (mesure 27/12 03:10Z : i/lf w/lf, attr eol=crlf).
+# Sur les octets bruts, la preuve d'ouvreur serait refusee au premier checkout qui reecrit le fichier.
+function Get-TextSha256 {
+    param([string]$Path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $ms = New-Object System.IO.MemoryStream
+    try {
+        $buf = New-Object byte[] 65536
+        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+            $w = 0
+            for ($i = 0; $i -lt $n; $i++) { if ($buf[$i] -ne 13) { $buf[$w] = $buf[$i]; $w++ } }
+            $ms.Write($buf, 0, $w)
+        }
+        return ([System.BitConverter]::ToString($sha.ComputeHash($ms.ToArray()))).Replace("-", "").ToLower()
+    } finally { $ms.Dispose(); $fs.Dispose(); $sha.Dispose() }
+}
+# Forme canonique d'un montage, pour comparer celui que Docker rend a celui qui etait demande :
+# `<source>:<destination>`, en minuscules. Docker Desktop rend une source Windows sous deux formes :
+# `C:\chemin`, ou sa forme interne dans la VM, `/run/desktop/mnt/host/c/chemin` -- et c'est
+# INTERMITTENT (mesure 27/12 : recreations de 03:14Z et 03:18Z, sonde T6 de 03:28Z ; le conteneur
+# porte le bon dossier, seule la representation change, et l'ordre des montages peut changer aussi).
+# Les deux sont ramenees a la forme Windows. Toute autre forme est gardee telle quelle : la
+# comparaison refusera. Sans cette conversion, un montage correct a ete refuse (code 11) dans 2 des 4
+# recreations de la serie de 03:12Z -- 2 refus sur les 15 recreations du chemin de migration faites
+# avant le correctif : arret du bot pour rien, puis retour arriere.
+# (Definie avant la section 0, qui l'emploie : une fonction n'existe qu'apres sa definition.)
+function ConvertTo-BindCanonical {
+    param([string]$Bind)
+    $t = "$Bind".Trim()
+    $m = [regex]::Match($t, '^(.*):([^:]*)$')
+    if (-not $m.Success) { return $t.ToLowerInvariant() }
+    $src = $m.Groups[1].Value
+    $vm = [regex]::Match($src, '^/run/desktop/mnt/host/([A-Za-z])/(.*)$')
+    if ($vm.Success) { $src = $vm.Groups[1].Value + ':\' + ($vm.Groups[2].Value -replace '/', '\') }
+    return ($src.ToLowerInvariant() + ':' + $m.Groups[2].Value)
+}
 $RequiredCommands = "Write-Host", "Test-Path", "Join-Path", "Get-Item", "Get-Date", "New-Item", "Move-Item", "Copy-Item",
-    "Start-Sleep", "Out-Null", "Out-String", "Sort-Object", "ForEach-Object", "Select-Object", "Get-PSDrive", "Start-Process", "Split-Path"
+    "Start-Sleep", "Out-Null", "Out-String", "Sort-Object", "ForEach-Object", "Select-Object", "Get-PSDrive", "Start-Process", "Split-Path",
+    "ConvertFrom-Json", "ConvertTo-Json", "Invoke-WebRequest", "New-Object", "Where-Object"
 $Missing = @($RequiredCommands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
 if ($Missing.Count -gt 0) {
     # Reparation : le PSModulePath par defaut de Windows PowerShell (systeme + machine + utilisateur).
@@ -208,6 +590,19 @@ if ($ctnRunning -eq "true") {
 $volExists = (docker volume ls --format '{{.Name}}') -contains $StateVolume
 Say "volume $StateVolume : $(if ($volExists) { 'existe deja' } else { 'a creer' })"
 Say "runs cron en vol au controle : $(Get-RunningRuns)"
+# Montages du conteneur actuel, relus par Docker. La recreation les reproduit depuis les parametres
+# (home + volume d'etat) : un montage present ici et absent de ces parametres serait perdu en
+# silence. Le conteneur actuel doit donc porter le home seul (mesure 27/12 01:26Z sur le siege :
+# un seul bind, C:\Users\MYIA\.hermes:/opt/data).
+$liveBinds = @((docker inspect --format '{{range .HostConfig.Binds}}{{println .}}{{end}}' $ContainerName 2>$null) | Where-Object { $_ })
+$liveBindsS = (@($liveBinds | ForEach-Object { ConvertTo-BindCanonical $_ } | Sort-Object) -join " | ")
+$wantLiveS = ConvertTo-BindCanonical "${VolumePath}:${DataMount}"
+$liveBindsOk = ($liveBindsS -eq $wantLiveS)
+Say "montages du conteneur actuel, relus par Docker : $(($liveBinds | Sort-Object) -join ' | ')"
+if (-not $liveBindsOk) {
+    if ($Apply) { throw "Le conteneur $ContainerName ne porte pas exactement ${VolumePath}:${DataMount} (lu : $liveBindsS) : la recreation ne reproduirait pas sa disposition. Rien n'est arrete." }
+    Say "  !! A SATISFAIRE : le conteneur actuel doit porter exactement ${VolumePath}:${DataMount}"
+}
 $free = (Get-PSDrive -Name C).Free / 1GB
 Say "espace libre C: : $([math]::Round($free, 1)) Gio (le volume Docker vit sur C:)"
 
@@ -248,10 +643,57 @@ if (-not $restoreOk) {
     throw "Le restore script du depot ne porte pas le correctif 20261226 (marqueur, _hf_apply2 run_runtime.py, _state_link_to_hermes) : $RepoRestore. Rien n'est arrete."
 }
 Say "restore script du depot : sections 8d-bis et 8e (proprietaire du lien) presentes"
+# La section 5 du restore script du depot garde-t-elle les pauses `operator-hold:` au boot ? C'est
+# ce fichier qui sera depose (6b) : sans l'exception, un job en pause serait remis en service au
+# redemarrage et la condition (i) ne tiendrait pas.
+if (-not $restoreText.Contains("not str(job.get('paused_reason') or '').startswith('operator-hold:')")) {
+    throw "La section 5 du restore script du depot ne garde pas les pauses operator-hold: au boot (un job en pause serait remis en service) : $RepoRestore. Rien n'est arrete."
+}
+Say "restore script du depot : section 5 garde les pauses operator-hold: au boot"
+
+# --- 0c. Conditions du tir 4 (voir en tete) ----------------------------------------------
+# Etat du geste, initialise ICI, avant toute section qui peut le modifier. Mesure 27/12 02:08Z
+# (repetition eloop) : ces quatre affectations vivaient plus bas, entre les definitions de
+# fonctions, donc s'executaient APRES la section 1a et remettaient `$HoldsExpected` a faux : le
+# retour arriere du script ne levait jamais les pauses posees pour le tir.
+$Stopped = $false
+$OldMoved = $false
+$Old = $null
+$HoldsExpected = $false
+$a4 = Get-Attempt4State
+Step "conditions du tir 4 : pauses qui survivent a l'arret, boite de la lane cible lue, ouvreur reel teste"
+foreach ($l in $a4.Lines) { Write-Host $l }
+Say ("conditions : " + $(if ($a4.Ok) { "TENUES" } else { "NON TENUES (pauses=$($a4.HoldOk), boite lue=$($a4.InboxOk), ouvreur teste=$($a4.ProofOk))" }))
+if ($Apply -and -not $a4.Ok) {
+    # Refus AVANT tout geste : rien n'est arrete. Les pauses de ce tir sont LEVEES quand c'est le tir
+    # qui s'annule (lecture attestee perimee, lettre que la lane cible n'a pas lue) : la lane ne doit
+    # pas rester privee de ses jobs longs jusqu'a son prochain reveil. Elles sont CONSERVEES quand le
+    # refus ne depend que du tireur (preuve d'ouvreur absente, perimee ou d'un autre script : il
+    # corrige son argument et relance) ou que les pauses sont incompletes (la lane cible les pose :
+    # elles sont a elle).
+    $lift = @()
+    $liftNote = "Aucune pause a lever (aucune posee)."
+    if ($a4.Holds.Complete -and -not ($a4.HoldOk -and $a4.InboxOk)) {
+        $lift = Resume-Holds
+        $liftNote = "Pauses de ce tir levees : " + ($lift -join " ; ")
+    } elseif ($a4.Holds.Complete) {
+        $liftNote = "Pauses de ce tir CONSERVEES (refus du cote du tireur : corriger l'argument, relancer)."
+    } elseif ($a4.Holds.Held.Count -gt 0) {
+        $liftNote = "Pauses incompletes, laissees telles quelles (" + ($a4.Holds.Held -join ", ") + ") : elles appartiennent a la lane qui les pose."
+    }
+    $refusal = (@(
+        "timestamp=" + (Get-Date).ToUniversalTime().ToString("o")
+        "refus=conditions du tir 4 non remplies au lancement ; rien n'a ete arrete"
+    ) + $a4.Lines + @($liftNote) + @($lift)) -join "`n"
+    try { Write-Utf8NoBom -Path (Join-Path $BackupRoot ("state-db-migration-refusal-" + $Stamp + ".txt")) -Text ($refusal + "`n") } catch { }
+    throw ("Conditions du tir 4 non remplies (pauses=$($a4.HoldOk), boite lue=$($a4.InboxOk), ouvreur teste=$($a4.ProofOk)) : rien n'est arrete. " +
+        $liftNote + " Detail : " + ($a4.Lines -join " | "))
+}
 
 if (-not $Apply) {
     Write-Host ""
     Write-Host "=== PLAN ==="
+    Write-Host "  0c. AVANT l'arret et a l'instant d'arret : conditions du tir 4 (ci-dessus) ; refus = rien n'est arrete"
     Write-Host "  1. attendre un moment sans run en vol (max $QuietWaitSeconds s)"
     Write-Host "  2. docker stop $ContainerName            (SIGTERM, drainage)"
     Write-Host "  3. docker volume create $StateVolume ; sidecars d'une copie precedente ecartes ; copie de state.db -> $StateMount/state.db"
@@ -291,8 +733,46 @@ while ((Get-Date) -lt $deadline) {
 if ($quiet -lt 2) { throw "Aucun moment sans run en vol mesure (ou executions.db illisible) apres $QuietWaitSeconds s : migration reportee (aucun run tue)." }
 Say "aucun run en vol (deux lectures a 5 s d'intervalle)"
 
-# --- 2. Arret du conteneur + dossier de preuves ------------------------------------------
+# --- 1a. Les trois conditions du tir 4, relues A L'INSTANT DE L'ARRET ----------------------
+# L'attente a pu durer une heure : une lettre a pu arriver, une pause etre levee, la lecture
+# attestee vieillir. Ce qui est vrai a l'instant d'arret seul compte, et c'est ici que la lane qui
+# tire ecrit ses trois preuves (roo-extensions #5843) : AVANT l'arret, dans le dossier de preuves.
 New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
+$a4b = Get-Attempt4State
+Step "relecture des conditions du tir 4 a l'instant de l'arret"
+foreach ($l in $a4b.Lines) { Write-Host $l }
+if (-not $a4b.Ok) {
+    # Rien n'est arrete. Un tir qui s'annule ici ne laisse aucune pause derriere lui.
+    $lift = Resume-Holds
+    $refusal = (@(
+        "timestamp=" + (Get-Date).ToUniversalTime().ToString("o")
+        "refus=conditions du tir 4 non remplies a l'instant de l'arret ; rien n'a ete arrete"
+    ) + $a4b.Lines + @("pauses_levees=" + $(if ($lift.Count) { $lift -join " | " } else { "aucune" }))) -join "`n"
+    try { Write-Utf8NoBom -Path (Join-Path $Evidence "refusal.txt") -Text ($refusal + "`n") } catch { }
+    throw ("Conditions du tir 4 non remplies a l'instant de l'arret, apres l'attente (pauses=$($a4b.HoldOk), boite lue=$($a4b.InboxOk), ouvreur teste=$($a4b.ProofOk)) : rien n'est arrete, le conteneur n'est pas touche. Pauses de ce tir levees : " + ($lift -join " ; ") + ". Detail : " + ($a4b.Lines -join " | "))
+}
+try {
+    $luText = $a4b.Holds.InboxLu.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")
+    Write-Utf8NoBom -Path (Join-Path $Evidence "proofs.txt") -Text ((@(
+        "preuves_ecrites_avant_l_arret=" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        "script_sha256=$($a4b.ScriptSha)"
+        "image_id=$($a4b.ImageId)"
+        "tireur=$LauncherLane"
+        "lane_cible=$TargetLane"
+        "target_inbox_lu=$luText"
+        "opener_proof=$($a4b.ProofNote)"
+    ) + $a4b.Lines) -join "`n")
+    # Lu par le gardien (autre processus) : les pauses de CE tir, et l'instant de lecture qu'elles
+    # attestent -- il ne leve jamais une pause qui n'est pas la leur.
+    Write-Utf8NoBom -Path (Join-Path $Evidence "holds.txt") -Text ((@("inbox-lu=$luText") + @($a4b.Holds.Held | ForEach-Object { "hold=$_" })) -join "`n")
+} catch {
+    $lift = Resume-Holds
+    throw ("Les preuves des trois conditions n'ont pas pu etre ecrites dans $Evidence : rien n'est arrete. Pauses de ce tir levees : " + ($lift -join " ; ") + " Cause : " + $_.Exception.Message)
+}
+$HoldsExpected = $true
+Say ("preuves des trois conditions, ecrites avant l'arret : " + (Join-Path $Evidence 'proofs.txt') + " ; pauses attendues : " + $a4b.Holds.Held.Count)
+
+# --- 2. Arret du conteneur + dossier de preuves ------------------------------------------
 $rollback = @"
 # Rollback de la migration state.db -> $StateVolume ($Stamp)
 # 1) arreter :  docker stop $ContainerName ; docker rm $ContainerName
@@ -303,6 +783,11 @@ $rollback = @"
 docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 -v ${VolumePath}:${DataMount} $Image gateway run
 # Ce que le retour arriere laisse : la copie native reste dans le volume $StateVolume (rien n'y est
 # efface). Ce que la passerelle a pu y ecrire APRES la migration n'est pas reporte sur l'ancienne base.
+# 5) pauses des jobs longs de ce tir (raison operator-hold: : elles survivent au boot). Le script les
+#    a levees en fin de tir ; apres un retour arriere MANUEL, les lever une fois la ligne
+#    "Cron scheduler will tick" apparue dans gateway.log, UN APPEL PAR ID :
+#    docker exec -u hermes -e HOME=$DataMount $ContainerName sh -c "/opt/hermes/.venv/bin/hermes cron resume <id>"
+#    ids : $($HoldJobIds -join ' , ')
 "@
 Write-Utf8NoBom -Path (Join-Path $Evidence "rollback.txt") -Text $rollback
 Say "rollback ecrit : $(Join-Path $Evidence 'rollback.txt')"
@@ -327,19 +812,83 @@ function Restore-OldLayout {
     if ($Old -and (Test-Path -LiteralPath $Old)) { Move-Item -LiteralPath $Old -Destination $Live -Force }
     $prevRestore = Join-Path $VolumePath "restore-config.sh.pre-migration-$Stamp"
     if (Test-Path -LiteralPath $prevRestore) { Copy-Item -LiteralPath $prevRestore -Destination (Join-Path $VolumePath "restore-config.sh") -Force }
-    docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
-        -v "${VolumePath}:${DataMount}" $Image gateway run | Out-Null
-    Say ("conteneur relance sans le volume (code " + $LASTEXITCODE + ")")
+    # Taille du journal passerelle AVANT le relancement : la levee des pauses attendra la ligne
+    # d'ordonnanceur de CE boot (voir Lift-HoldsAfterBoot).
+    $script:restartGwOffset = Get-FileLength -Path (Join-Path $VolumePath "logs\$LogGw")
+    $rc = Start-ContainerWithBinds -Binds @("${VolumePath}:${DataMount}")
+    Say ("conteneur relance sans le volume (code " + $rc + ")")
+    if ($rc -eq 0) {
+        if ($HoldsExpected -and -not $KeepHolds) { Lift-HoldsAfterBoot -Why "retour a l'etat d'avant" -Offset $script:restartGwOffset }
+    } else {
+        Write-Host "!!! LE CONTENEUR N'EST PAS REPARTI (code $rc) : le relancer a la main (rollback.txt)"
+    }
 }
-$Old = $null
+# (`$Old` et `$HoldsExpected` sont initialises avant la section 0c -- jamais ici : cette ligne
+# s'executerait apres la section 1a, qui a deja pose `$HoldsExpected = $true`.)
+
+# Relance du conteneur sur la disposition d'avant (arrete par ce script, ancienne base intacte a sa
+# place). Rend le code de `docker start`. La taille du journal passerelle est memorisee AVANT : la
+# levee des pauses attendra l'ordonnanceur de CE boot.
+function Start-StoppedContainer {
+    $ErrorActionPreference = "Continue"
+    $script:restartGwOffset = Get-FileLength -Path (Join-Path $VolumePath "logs\$LogGw")
+    docker start $ContainerName | Out-Null
+    return $LASTEXITCODE
+}
+
+# Conteneur CREE sans tourner, montages relus par Docker, lance seulement s'ils sont exactement
+# ceux demandes. Le point d'entree de l'image est une passerelle : sur un montage non relu elle
+# tourne sur un dossier inattendu (mesure 27/12 01:14Z, harnais de repetition : cinq passerelles
+# de travail lancees sur la racine du profil utilisateur). Rend le code de `docker start`, 10
+# (creation refusee) ou 11 (montages refuses : conteneur supprime, jamais lance).
+function Start-ContainerWithBinds {
+    param([string[]]$Binds)
+    $a = @("create", "--name", $ContainerName, "--restart", "unless-stopped", "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "1024")
+    foreach ($b in $Binds) { $a += @("-v", $b) }
+    $a += @($Image, "gateway", "run")
+    $null = & docker @a
+    if ($LASTEXITCODE -ne 0) { return 10 }
+    $seenRaw = @((docker inspect --format '{{range .HostConfig.Binds}}{{println .}}{{end}}' $ContainerName 2>$null) | Where-Object { $_ })
+    # Forme RENTREE par Docker, gardee telle quelle pour l'evidence (la comparaison porte sur la forme canonique).
+    $script:bindsRawSeen = (@($seenRaw | Sort-Object) -join " | ")
+    $seen = @($seenRaw | ForEach-Object { ConvertTo-BindCanonical $_ })
+    $wantS = (@($Binds | ForEach-Object { ConvertTo-BindCanonical $_ } | Sort-Object) -join " | ")
+    $seenS = (@($seen | Sort-Object) -join " | ")
+    if ($seen.Count -ne $Binds.Count -or -not $seen -or $wantS -ne $seenS) {
+        docker rm -f $ContainerName 2>$null | Out-Null
+        Write-Host ("  MONTAGES REFUSES (conteneur jamais lance) : lu = [" + ((@($seenRaw) | Sort-Object) -join " | ") + "] ; demande = [" + ((@($Binds) | Sort-Object) -join " | ") + "]")
+        return 11
+    }
+    docker start $ContainerName | Out-Null
+    return $LASTEXITCODE
+}
+
+# Montages declares d'un conteneur, relus par Docker (lecture seule), forme canonique, separes par " | ".
+function Get-ContainerBinds {
+    $seen = @((docker inspect --format '{{range .HostConfig.Binds}}{{println .}}{{end}}' $ContainerName 2>$null) | Where-Object { $_ })
+    return (@($seen | ForEach-Object { ConvertTo-BindCanonical $_ } | Sort-Object) -join " | ")
+}
+
+# Levee des pauses de ce tir apres un (re)demarrage sur l'ancienne disposition. On attend la ligne
+# d'ordonnanceur de CE boot : la section 5 du restore script rejoue jobs.json pendant le cont-init,
+# AVANT la passerelle -- lever avant elle, c'est se faire ecraser. Attente bornee : au dela, on leve
+# quand meme et le journal le dit.
+function Lift-HoldsAfterBoot {
+    param([string]$Why, [long]$Offset, [int]$Seconds = 900)
+    $ErrorActionPreference = "Continue"
+    $ready = Wait-GatewayScheduler -Offset $Offset -Seconds $Seconds
+    $script:holdsLifted = Resume-Holds
+    Write-Host ("  pauses des jobs longs, apres " + $Why + " : ordonnanceur du nouveau boot " +
+        $(if ($ready) { "atteint" } else { "NON atteint en $Seconds s" }) + " ; levees par l'interface du bot :")
+    foreach ($l in $script:holdsLifted) { Write-Host $l }
+}
 
 # --- 1b. Filet : TOUTE erreur apres l'arret remet le bot en marche -------------------------
 # Mesure 26/12 (tir 2) : une exception non prevue apres l'arret a laisse le conteneur
 # arrete, aucun `throw` ne passant par un repli. `$Stopped` : le conteneur a ete arrete par CE
 # script. `$OldMoved` : l'ancienne base a deja ete renommee -- alors seul le retour arriere
 # complet convient (un lien pendu sur un conteneur sans le volume = base vide au demarrage).
-$Stopped = $false
-$OldMoved = $false
+# (`$Stopped`, `$OldMoved`, `$Old`, `$HoldsExpected` sont initialises avant la section 0c.)
 function Restore-AfterStop {
     $ErrorActionPreference = "Continue"
     try {
@@ -348,13 +897,15 @@ function Restore-AfterStop {
         if ($id) {
             $running = "$(docker inspect --format '{{.State.Running}}' $ContainerName 2>$null)".Trim()
             if ($running -ne "true") {
-                docker start $ContainerName | Out-Null
-                Say ("REPLI : conteneur relance SANS le volume (code " + $LASTEXITCODE + ") - ancienne base intacte a sa place")
+                $rc = Start-StoppedContainer
+                Say ("REPLI : conteneur relance SANS le volume (code " + $rc + ") - ancienne base intacte a sa place")
             } else { Say "REPLI : conteneur deja en cours - rien a faire" }
+            if ($HoldsExpected -and -not $KeepHolds -and $null -ne $script:restartGwOffset) {
+                Lift-HoldsAfterBoot -Why "relance sans le volume" -Offset $script:restartGwOffset
+            }
         } else {
-            docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
-                -v "${VolumePath}:${DataMount}" $Image gateway run | Out-Null
-            Say ("REPLI : conteneur absent, recree SANS le volume (code " + $LASTEXITCODE + ") - ancienne base intacte")
+            $rc = Start-ContainerWithBinds -Binds @("${VolumePath}:${DataMount}")
+            Say ("REPLI : conteneur absent, recree SANS le volume (code " + $rc + ") - ancienne base intacte")
         }
     } catch { Write-Host ("!!! LE REPLI A ECHOUE : " + $_.Exception.Message + " -- relancer le conteneur a la main (rollback.txt)") }
 }
@@ -363,6 +914,14 @@ trap {
     Write-Host ""
     Write-Host ("!!! ERREUR : " + $msg)
     Write-Host ("!!!    ligne " + $_.InvocationInfo.ScriptLineNumber + " : " + "$($_.InvocationInfo.Line)".Trim())
+    # Le repli d'abord (bot remis en marche, pauses de ce tir levees), le bilan ensuite : il dit ce
+    # qui a ete fait. Le gardien n'agit qu'apres la fin de CE processus.
+    if ($Stopped) { Restore-AfterStop }
+    $liftText = "sans objet (aucune pause attendue)"
+    if ($HoldsExpected) {
+        $liftText = "NON"
+        if (@($script:holdsLifted).Count -gt 0) { $liftText = (@($script:holdsLifted) -join " | ") }
+    }
     try {
         Write-Utf8NoBom -Path (Join-Path $Evidence "failure.txt") -Text (@(
             "timestamp=" + (Get-Date).ToUniversalTime().ToString("o")
@@ -370,9 +929,11 @@ trap {
             "line=" + $_.InvocationInfo.ScriptLineNumber
             "container_stopped_by_script=$Stopped"
             "old_base_moved=$OldMoved"
+            "restart_offset=$script:restartGwOffset"
+            "holds_expected=$HoldsExpected"
+            "holds_lifted=$liftText"
         ) -join "`n")
     } catch { }
-    if ($Stopped) { Restore-AfterStop }
     exit 1
 }
 
@@ -384,6 +945,7 @@ if (Test-Path -LiteralPath $GuardianScript) {
     $gArgs = @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "`"$GuardianScript`"",
         "-ContainerName", $ContainerName, "-ScriptPid", "$PID", "-Evidence", "`"$Evidence`"", "-Image", $Image,
         "-VolumePath", "`"$VolumePath`"", "-DataMount", $DataMount, "-Stamp", $Stamp)
+    if ($KeepHolds) { $gArgs += "-KeepHolds" }
     $g = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $gArgs -WindowStyle Hidden -PassThru
     Say ("gardien lance : pid " + $g.Id + " (journal : " + (Join-Path $Evidence "guardian.log") + ")")
 } else {
@@ -418,7 +980,7 @@ if ($LASTEXITCODE -ne 0) { throw "docker volume create a echoue." }
 $staleCmd = 'for s in state.db-wal state.db-shm; do if [ -e {0}/$s ]; then mv {0}/$s {0}/$s.stale-{1} && echo ecarte : $s; fi; done; ls -la {0}' -f $StateMount, $Stamp
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c $staleCmd
 if ($LASTEXITCODE -ne 0) {
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "Le volume $StateVolume n'est pas lisible : conteneur relance (l'ancienne base est intacte)."
 }
 
@@ -429,7 +991,7 @@ $copyCmd = "cp '$DataMount/state.db' '$StateMount/state.db' && chown 10000:10000
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${VolumePath}:${DataMount}" $Image -c $copyCmd
 if ($LASTEXITCODE -ne 0) {
     # Le conteneur est arrete depuis l'etape 2 : on ne laisse pas le bot arrete.
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "La copie a echoue : l'ancienne base est intacte, conteneur relance."
 }
 Say "copie faite"
@@ -441,7 +1003,7 @@ $copyHash = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $
 Say "sha256 source : $srcHash"
 Say "sha256 copie  : $copyHash"
 if ($srcHash -ne $copyHash) {
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "Les empreintes different : la copie n'est pas fidele. L'ancienne base est intacte, conteneur relance."
 }
 Write-Utf8NoBom -Path (Join-Path $Evidence "sha256.txt") -Text "source $srcHash`ncopy   $copyHash`n"
@@ -465,13 +1027,13 @@ $probeFile = Join-Path $Evidence "probe.py"
 Write-Utf8NoBom -Path $probeFile -Text $probePy
 $probeOut = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${Evidence}:/work" $Image -c "python3 /work/probe.py '$StateMount/state.db'")
 if (-not $probeOut) {
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "La sonde sur la copie n'a rien rendu : migration interrompue, conteneur relance (l'ancienne base est intacte)."
 }
 Say "sonde : $probeOut"
 Write-Utf8NoBom -Path (Join-Path $Evidence "probe-before.json") -Text $probeOut
 if ($probeOut -notmatch '"integrity":\s*\[\s*"ok"') {
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "integrity_check sur la copie : $probeOut"
 }
 
@@ -488,7 +1050,7 @@ $walFile = Join-Path $Evidence "wal.py"
 Write-Utf8NoBom -Path $walFile -Text $walPy
 docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" -v "${Evidence}:/work" $Image -c "python3 /work/wal.py '$StateMount/state.db'"
 if ($LASTEXITCODE -ne 0) {
-    docker start $ContainerName | Out-Null
+    $null = Start-StoppedContainer
     throw "La conversion WAL a echoue : conteneur relance (l'ancienne base est intacte)."
 }
 $hdr = (docker run --rm --entrypoint sh -v "${StateVolume}:${StateMount}" $Image -c "head -c 20 '$StateMount/state.db' | od -An -tu1 | tr -s ' '").Trim()
@@ -660,12 +1222,12 @@ if ($gateRc -ne 0 -or $gateOut -notmatch 'PORTE : OK') {
 # --- 7. Recreation du conteneur ---------------------------------------------------------
 Step "recreation du conteneur avec le volume en plus"
 docker rm $ContainerName | Out-Null
-docker run -d --name $ContainerName --restart unless-stopped --memory 8g --memory-swap 8g --pids-limit 1024 `
-    -v "${VolumePath}:${DataMount}" -v "${StateVolume}:${StateMount}" $Image gateway run | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "Le conteneur n'a pas demarre avec le volume : retour a l'etat d'avant (conteneur relance sans le volume)."
+$rc = Start-ContainerWithBinds -Binds @("${VolumePath}:${DataMount}", "${StateVolume}:${StateMount}")
+if ($rc -ne 0) {
+    throw ("Le conteneur n'a pas demarre avec le volume (code " + $rc + $(if ($rc -eq 11) { " : montages refuses, conteneur jamais lance" } else { "" }) + ") : retour a l'etat d'avant (conteneur relance sans le volume).")
 }
-Say "conteneur demarre"
+$BindsAfter = Get-ContainerBinds
+Say ("conteneur demarre ; montages relus, forme rentree par Docker : " + $script:bindsRawSeen + " ; forme comparee : " + $BindsAfter)
 
 # --- 8. Verifications -------------------------------------------------------------------
 # Seules les lignes ecrites APRES l'arret comptent : une ligne "Starting Hermes Gateway"
@@ -756,12 +1318,31 @@ $linkUid = (docker exec $ContainerName sh -c "stat -c %u '$DataMount/state.db'" 
 $hfMarkers = (docker exec $ContainerName sh -c "grep -c 'HOTFIX (seat/ai-01, 2026-12-26)' /opt/hermes/gateway/run_runtime.py" | Out-String).Trim()
 Say "lien vu du conteneur : proprietaire uid $linkUid (passerelle : uid $HermesUid) ; marque du correctif dans gateway/run_runtime.py : $hfMarkers ligne(s)"
 
+# Preuve (i), relue sur le siege apres le redemarrage : les pauses ont-elles SURVECU a l'arret et au
+# boot (section 5 du restore script, rejouee par le cont-init) ? Puis le script les leve par
+# l'interface du bot (sauf -KeepHolds) : le tir est fini, la lane recouvre ses jobs longs. Un job
+# dont le creneau est passe partira au tick suivant (politique de rattrapage du planificateur).
+$holdsAfter = Get-HoldState
+$holdsSurvived = $holdsAfter.Complete -and ($null -ne $a4b.Holds.InboxLu) -and ($holdsAfter.InboxLu -eq $a4b.Holds.InboxLu)
+Say ("pauses relues apres le redemarrage : " + $(if ($holdsSurvived) { "SURVECUES a l'arret et au boot" } else { "ABSENTES ou changees" }))
+foreach ($l in $holdsAfter.Rows) { Write-Host "    $l" }
+$holdsLiftLines = @()
+if (-not $KeepHolds) { $holdsLiftLines = Resume-Holds; $script:holdsLifted = $holdsLiftLines }
+$holdsLeft = Get-HoldState
+$holdsLiftedOk = ($holdsLeft.Held.Count -eq 0)
+if ($KeepHolds) { $holdsState = "kept(-KeepHolds)" } else { $holdsState = "$holdsLiftedOk" }
+Say ("pauses levees en fin de tir : " + $(if ($KeepHolds) { "non (-KeepHolds : la lane les leve elle-meme)" } elseif ($holdsLiftedOk) { "oui (les $($HoldJobIds.Count) jobs longs sont reconduits)" } else { "INCOMPLET : encore en pause : " + ($holdsLeft.Held -join ", ") }))
+foreach ($l in $holdsLiftLines) { Write-Host $l }
+
 $verdict = if ($walSeen) { "WAL VU PAR LA PASSERELLE" } else { "NON PROUVE (le bot tourne ; ne pas presenter la contention comme reparee)" }
 Write-Utf8NoBom -Path (Join-Path $Evidence "after.txt") -Text (@(
     "timestamp=$Stamp"
     "container=$ContainerName"
     "image=$Image"
+    "image_id=$($a4b.ImageId)"
+    "script_sha256=$($a4b.ScriptSha)"
     "volume=$StateVolume"
+    "binds_after_recreate=$BindsAfter"
     "link=$DataMount/state.db -> $StateMount/state.db"
     "gateway_uid=$HermesUid"
     "link_uid=$linkUid"
@@ -778,12 +1359,21 @@ Write-Utf8NoBom -Path (Join-Path $Evidence "after.txt") -Text (@(
     "cross_vm_warned_labels=$($labels -join ',')"
     "state_db_cross_vm_warned=$stateWarned"
     "gateway_holds_wal=$walHeld"
+    "holds_expected=$($HoldJobIds -join ',')"
+    "holds_survived_stop=$holdsSurvived"
+    "holds_lifted=$holdsState"
+    "target_lane=$TargetLane"
+    "target_inbox_lu=$($a4b.Holds.InboxLu.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+    "launcher=$LauncherLane"
+    "opener_proof=$($a4b.ProofNote)"
     "verdict=$verdict"
 ) -join "`n")
 
 Write-Host ""
 Write-Host "=== VERDICT : $verdict ==="
 Write-Host "  preuves   : $Evidence"
+Write-Host "  conditions du tir 4 (ecrites avant l'arret) : $(Join-Path $Evidence 'proofs.txt')"
+Write-Host "  pauses des jobs longs : survives a l'arret et au boot = $holdsSurvived ; levees en fin de tir = $holdsState"
 Write-Host "  base ouverte par les processus :"
 Write-Host $fdOut
 Write-Host "  dossier du volume :"

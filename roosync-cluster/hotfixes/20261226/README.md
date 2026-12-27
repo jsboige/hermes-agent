@@ -114,6 +114,44 @@ Proved by these runs: the gate, the re-owning boot, the 2-exception abort and th
 each on the real entrypoint. **Not** exercised: the real restore script's sections 1–8c (secrets, networks,
 MCP), the bot's Telegram path, and the failure rate of real runs (no real cron was consumed).
 
+## Rehearsal of the whole tir-4 protocol (`hermes-migration-rehearsal.ps1`, 27/12, Windows PowerShell 5.1)
+
+The coordinator made three conditions part of attempt 4 (roo-extensions #5843): pauses that survive the
+stop, the target lane's inbox read before the gesture, the real opener tested. `hermes-migrate-state-db-volume.ps1
+-Apply` now refuses to start — and refuses again at the instant of the stop — while any of them is
+missing, and `hermes-migration-rehearsal.ps1` replays the whole protocol on a scratch copy of the seat:
+
+- per variant, a scratch home under `C:\Users\MYIA\hermes-backups\migration-rehearsal\run-<stamp>-<variant>\`
+  (byte-identical copies of the scripts, the hotfix, a **stub** restore script carrying the verbatim
+  sections 5 / 8d / 8d-bis / 8e, a fake bus token only), a scratch container `hermes-rehearsal-<variant>`
+  (`--memory 2g --memory-swap 2g --pids-limit 512`) and a scratch state volume; no secret, no Telegram;
+  the bases are created by the image's own gateway (two-phase boot), never by hand;
+- `ok`, `launcher` and `eloop` start with the state volume **already holding a stale copy and its
+  sidecars**, which is production's state at attempt 4 (the volume was created at tir 2);
+- `launcher` runs the shooter's real path (`-Apply -OpenerProof`, no `-Rehearsal`) on the three scripts
+  converted to **CRLF** — the shape of a fresh checkout — with the proof produced on the LF bytes;
+- every container that boots the real entrypoint is **created without running**, its binds **read back
+  from Docker**, and started only if they are exactly the scratch home (incident of 01:14Z: a
+  `${home}` in a PowerShell string is the automatic `$HOME` — five scratch gateways ran on the root of
+  the user profile; 43 entries moved aside, never deleted);
+- a parity test opens each series: the bind canonicalisation of the three scripts, extracted by AST,
+  must agree on 10 inputs, equate the two spellings of one path and refuse any other directory —
+  Docker Desktop returns a Windows bind source as `C:\path` or as `/run/desktop/mnt/host/c/path`,
+  intermittently (series of 04:26Z: 2 Windows forms and 3 VM forms in 5 recreations; before the fix,
+  2 of the 15 recreations of the migration path were refused for that reason alone).
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File <repo>\roosync-cluster\scripts\hermes-migration-rehearsal.ps1 -Variant all -Apply
+```
+
+Twelve variants: `ok`, `launcher`, `eloop`, `ok-killed`, `eloop-killed`, `noholds`, `inbox-new-letter`,
+`inbox-wrong-box`, `inbox-urgent`, `inbox-late-letter`, `no-opener-proof`, `stale-proof`. A full series
+takes ~31 min. `ok` writes `rehearsal-result.txt`, the proof `-OpenerProof` consumes: it carries the
+verdict, the sha256 of the migration script's text **without carriage returns** (`.gitattributes` forces
+CRLF on `*.ps1`) and the image id, and is valid 72 h. **Any edit of the migration script or any change of
+image voids it**: re-run the series. Results, the defects the series caught and the limits:
+`docs/SEAT-AI-01.md`, section « 2026-12-27 — tir 4 prepared ».
+
 ## What a crash loop looks like on this image (measured 18:40Z, deliberate)
 
 Container started without the state volume (dangling link): the restore script prints
@@ -146,6 +184,10 @@ nor the hotfixed sha256; the gate refuses a deployed hotfix that does not apply.
 ## Still open
 
 - On the seat itself: migration **not done**, contention **not repaired** (tir 3 rolled back).
+  Attempt 4 is prepared: the three conditions set by the coordinator (roo-extensions #5843 — pauses
+  that survive the stop, the target lane's inbox read before the gesture, the real opener tested) are
+  enforced by `hermes-migrate-state-db-volume.ps1` and rehearsed on scratch copies by
+  `hermes-migration-rehearsal.ps1` (section above and `docs/SEAT-AI-01.md`, 27/12).
 - The failure rate has to be re-measured on ≥ 30 min of real runs after a real tir.
 - Five other stores stay in DELETE mode on the Windows mount.
 
