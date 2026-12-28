@@ -289,9 +289,9 @@ comp["provider"] = "custom:claudish"
 comp["model"] = "glm-5.3"
 comp["reasoning_effort"] = "none"
 aux["compression"] = comp
-d.setdefault("compression", {})["threshold_tokens"] = 202752
+d.setdefault("compression", {})["threshold_tokens"] = 180000
 y.dump(d, open(p, "w", encoding="utf-8"))
-print("     auxiliary.compression -> custom:claudish/glm-5.3 (reasoning_effort none), compression.threshold_tokens=202752")
+print("     auxiliary.compression -> custom:claudish/glm-5.3 (reasoning_effort none), compression.threshold_tokens=180000")
 PYEOF
 fi
 
@@ -1312,8 +1312,8 @@ fi
 if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
     AUXC=$(awk '/^auxiliary:/{f=1} f&&/^  compression:/{g=1} g{print} g&&/reasoning_effort:/{exit}' "$DATA/config.yaml")
     [[ "$AUXC" == *'custom:claudish'* && "$AUXC" == *'reasoning_effort: "none"'* ]] && check "Aux compression route" "OK (custom:claudish/glm-5.3, reasoning off)" || check "Aux compression route" "unexpected: $(echo "$AUXC" | tr '\n' ' ')"
-    THR=$(grep -c '^  threshold_tokens: 202752' "$DATA/config.yaml" || true)
-    [ "$THR" = "1" ] && check "Compression trigger pin (threshold_tokens)" "OK (202752)" || check "Compression trigger pin" "count=$THR (expected 1)"
+    THR=$(grep -c '^  threshold_tokens: 180000' "$DATA/config.yaml" || true)
+    [ "$THR" = "1" ] && check "Compression trigger pin (threshold_tokens)" "OK (180000)" || check "Compression trigger pin" "count=$THR (expected 1)"
 fi
 
 # YAML valid (no duplicate keys)
