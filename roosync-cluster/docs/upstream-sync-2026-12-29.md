@@ -105,9 +105,10 @@ stays, for the old image). The predicate the hotfix imports is unchanged upstrea
 
 | Step | State |
 | --- | --- |
-| image build | `hermes-agent:sync-20261229` — buildx builder `hermes-sync` (docker-container driver, **capped to 6 CPU / 16 Go** so the vllm instrumented GPU test keeps the host), started 15:1xZ |
+| image build | **DONE** — `hermes-agent:sync-20261229`, id `c7e6ebca873a`, **6.01 Go** (the old image is 4.75 Go: v1.0.6 carries more), built 29/12 16:01:52Z with the buildx builder `hermes-sync` (docker-container driver, **capped to 6 CPU / 16 Go** so the vllm instrumented GPU test keeps the host); log: `.tmp/reprise-20261229T1344Z/build-20261229.log` |
+| image content | stamp `version = "1.0.6+seat.20261229"` ✓ ; `/etc/cont-init.d/` carries `013-roosync-restore` + `014-roosync-backup` ✓ ; the Anthropic SDK module the §8c patch monkeypatches is present (`anthropic/lib/streaming/_messages.py`, SDK still pinned **0.125.0**, unchanged upstream) ✓ |
 | preservation backup | to do before the recreate (`hermes-essentials-<stamp>.tar.gz` on the GDrive share) |
-| rehearsal | to do: real entrypoint boot of the new image + §8d-ter + native-volume link on a scratch home, then the **round trip** (new image, then old image, on the same copy) to see whether the v1.0.6 schema migration is backward-compatible |
+| rehearsal | **in progress** (`roosync-cluster/scripts/hermes-sync-rehearsal.py`, scratch home + scratch native volume, no secrets, no Telegram). Measured so far: §8d-ter **applies** the rebased hotfix on the new image and §8d-bis skips as expected; `verify_hotfix.py` inside the new image passes **as root (5/5 shapes) and as the gateway uid (3/3)**; the upstream hourly spillover sweep, measured on copies only: `retention_hours 336` (the seat's `sessions.retention_days` = 14), reference scan **36.1 s** over the 1.53 GB coherent backup (20 253 referenced names), sweep **231.8 s** over the reproduced archive set (20 481 files) removing **68** archives (1 301 + 82 files are older than 14 days, the other 1 315 are still referenced → kept). The sweep runs in the **housekeeping thread** (`gateway/run_housekeeping_disk.py` → `_housekeeping_chore`), not in the asyncio loop ⇒ it does not re-create the 23/12 freeze mechanism (that one was the 9p lock, removed by the native-volume migration). |
 | container recreate | **not by this lane** — the container belongs to `myia-ai-01:Maintenance`; `-v hermes-state:/opt/state` is mandatory |
 | hotfix deposit | `/opt/data/roosync-hotfixes/20261229/run_runtime.py` (LF bytes) **before** the recreate |
 | verification after | gateway, Telegram (pause lifted?), `unknown_execution` lines, `check-review-bodies.py`, watchdog format drift, `results.py` sweep behaviour |
@@ -122,19 +123,29 @@ stays, for the old image). The predicate the hotfix imports is unchanged upstrea
 | upstream `list_meta_prefix` | index-bounded prefix read | the 23/12 hotfix #1 becomes unnecessary (§4) |
 | upstream `tools/results.py` | spillover sweep rewritten | the hourly sweep reactivates (§4, §7) |
 
-## 7. Open findings and risks (measured, to be closed before the recreate)
+## 7. Open findings and risks (measured before the recreate)
 
-1. **The hourly spillover sweep deletes again.** Upstream deletes archive files under
-   `cache/spillover` and `cache/pruned` older than the session retention window **when no message
-   references them** (unknown ⇒ keep). At 23/12 the seat carried 708 `cache/spillover` +
-   14 938 `cache/pruned` files. To measure on a real WAL copy: duration, lock impact, how many
-   files would be removed. The pre-recreate backup covers both directories (proof of preservation).
-2. **Schema migration on a 1.44 GB base.** v0.23.6 → v1.0.6 migrates the store at boot; if the
+1. **The hourly spillover sweep deletes again — measured on copies (29/12 16:09–16:14Z).**
+   Upstream deletes archive files under `cache/spillover` and `cache/pruned` older than the
+   session retention window **when no message references them** (unknown ⇒ keep). On the seat's
+   real archive set (19 922 `pruned` + 559 `spillover` = 20 481 files, reproduced as empty
+   placeholders with the same names and mtimes) and the seat's coherent backup as the store:
+   `retention_hours 336`, reference scan 36.1 s, sweep 231.8 s, **68 files removed** (1 383 are
+   older than 14 days; 1 315 of those are still referenced and kept). The sweep runs in the
+   **housekeeping thread**, so the asyncio loop is not blocked; the other hourly chores wait
+   ~4 min behind it. The pre-recreate backup covers both directories (proof of preservation).
+2. **The gateway refuses a home writable by another user** — `hermes_cli/gateway_runtime_discovery.py::_private_node`
+   (`unsafe_control_permissions`: "chmod go-w /opt/data"). The check **already existed in
+   v0.23.6** and **the live seat passes it**: `/opt/data` is `700 hermes:hermes` (measured 29/12
+   16:1xZ). It is not a blocker here, but any rehearsal on a **fresh** Windows bind mount reads
+   `0777` and the boot exits 2 there (measured twice, 16:05Z and 16:08Z) — the rehearsal mirrors
+   the live mode.
+3. **Schema migration on a 1.44 GB base.** v0.23.6 → v1.0.6 migrates the store at boot; if the
    migration is forward-only, the old image can no longer open the migrated base ⇒ the rollback
-   path (image `sync-20261203`) must be tested by the round trip described in §5.
-3. **The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
+   path (image `sync-20261203`) must be tested by the round trip (§5, phase 3).
+4. **The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
    not substitute for it.
-4. `check-review-bodies.py` on the seat exits 2 (GraphQL contributions view lagging) — pre-existing,
+5. `check-review-bodies.py` on the seat exits 2 (GraphQL contributions view lagging) — pre-existing,
    the verdict is carried by the REST cross-check.
 
 ## 8. Rollback

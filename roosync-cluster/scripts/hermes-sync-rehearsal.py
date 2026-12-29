@@ -94,6 +94,11 @@ class Rehearsal:
             rc, logs = self.docker("logs", CONTAINER, timeout=120)
             if any(TICK in l for l in logs.splitlines()) or time.time() > deadline:
                 break
+            # a container that exited will never tick: fail fast instead of waiting the timeout
+            rc2, state = self.docker("inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", CONTAINER, timeout=60)
+            if state.startswith("exited") or state.startswith("dead"):
+                self.note("boot", "container %s before the tick" % state.strip())
+                break
             time.sleep(5)
         return next((l for l in logs.splitlines() if TICK in l), ""), logs
 
@@ -123,10 +128,25 @@ class Rehearsal:
             "# STUB restore script for the upstream-sync rehearsal: the VERBATIM sections 8d / 8d-bis /\n"
             "# 8d-ter / 8e of roosync-cluster/scripts/hermes-restore-config.sh, nothing else. No secrets,\n"
             "# no config, no MCP, no Telegram: the real script's sections 1-8c and 9 are not run here.\n"
-            'DATA="/opt/data"\n' + body + "\necho '  -> stub restore script done'\n"
+            'DATA="/opt/data"\n'
+            "# The gateway refuses a home writable by another user (hermes_cli/gateway_runtime_discovery.py\n"
+            "# ::_private_node, \"unsafe_control_permissions\"). The live seat's /opt/data is mode 700\n"
+            "# hermes:hermes (measured 29/12 16:1xZ); a FRESH Windows bind mount reads 0777 (measured: the\n"
+            "# rehearsal boot exited 2 there). Mirror the live mode instead of relying on the mount default.\n"
+            'chown hermes:hermes "$DATA" 2>/dev/null || true\n'
+            'chmod 700 "$DATA" 2>/dev/null || echo "  -> WARN stub: could not chmod 700 $DATA"\n'
+            + body + "\necho '  -> stub restore script done'\n"
         )
         (self.home / "restore-config.sh").write_bytes(stub.encode("utf-8"))
         self.note("stub", "stub restore script written (%d bytes, LF)" % len(stub.encode("utf-8")))
+        # The image refuses to start without a configured provider (hermes_cli/main.py::
+        # _first_run_setup_guard: "no API keys or providers found" -> exit 1 on a non-TTY boot;
+        # measured 29/12 16:05Z, the first rehearsal boot exited(1) there). A dummy CUSTOM
+        # provider pointed at a closed local port: no key, no traffic, nothing leaves the machine.
+        (self.home / "config.yaml").write_text(
+            "model:\n  provider: custom\n  base_url: http://127.0.0.1:9/v1\n  default: rehearsal-dummy\n",
+            encoding="utf-8", newline="\n")
+        self.note("stub", "minimal config.yaml written (dummy custom provider on a closed local port)")
         for dest, src_dir in HOTFIX_DIRS.items():
             out_dir = self.home / "roosync-hotfixes" / dest
             out_dir.mkdir(parents=True, exist_ok=True)
