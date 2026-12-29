@@ -4,14 +4,16 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { resolveMediaDisplaySrc } from '@/lib/media'
+import { type MediaReadIntent, resolveMediaDisplaySrc } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
+import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
+import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
 
@@ -28,7 +30,11 @@ export function itemTypeTag(item: ArtifactRecord): string {
 }
 
 /** The image's displayable source, resolved on the machine that owns its chat. */
-export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefined): { failed: boolean; src: string } {
+export function useItemImageSrc(
+  item: ArtifactRecord,
+  chat: IndexedChat | undefined,
+  intent: MediaReadIntent = 'automatic'
+): { failed: boolean; src: string } {
   const [state, setState] = useState({ failed: false, src: '' })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
@@ -37,7 +43,7 @@ export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefi
     let live = true
 
     setState({ failed: false, src: '' })
-    resolveMediaDisplaySrc(item.value, connectionId ? { connectionId, profile } : undefined).then(
+    resolveMediaDisplaySrc(item.value, { connectionId, profile }, item.sessionId, intent, true).then(
       src => live && setState({ failed: !src, src }),
       () => live && setState({ failed: true, src: '' })
     )
@@ -45,7 +51,7 @@ export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefi
     return () => {
       live = false
     }
-  }, [connectionId, item.value, profile])
+  }, [connectionId, intent, item.sessionId, item.value, profile])
 
   return state
 }
@@ -175,10 +181,12 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
           <CopyButton
             appearance="icon"
             buttonSize="icon-xs"
+            className="shrink-0"
             label={link ? 'Copy URL' : copyPathLabel}
             text={item.value}
             title={link ? 'Copy URL' : copyPathLabel}
           />
+          {!link && <ShowItemInFolder chat={chat} item={item} />}
         </div>
       </td>
       <td className="library-col-chat">
@@ -195,7 +203,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
   const copy = useLibraryCopy()
 
   return (
-    <div className="library-table-card">
+    <PageCard className="library-table-card">
       <table className="library-table">
         <thead>
           <tr>
@@ -218,7 +226,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
           ))}
         </tbody>
       </table>
-    </div>
+    </PageCard>
   )
 }
 

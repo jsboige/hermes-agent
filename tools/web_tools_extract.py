@@ -13,6 +13,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
@@ -66,6 +67,29 @@ def _result_entry(url: str, error: Optional[str]) -> dict[str, Any]:
     return {"url": url, "title": "", "content": "", "error": error}
 
 
+EMPTY_CONTENT_ERROR = (
+    "No content was extracted from this URL: the backend returned an empty page body without "
+    "reporting an error (the page may be JS-rendered, blocked, paywalled, or genuinely empty). Treat "
+    "the page as NOT retrieved — do not infer or describe its contents; try browser tools or another source."
+)
+
+
+def _signal_empty_content(results: list[dict]) -> list[dict]:
+    """Name the failure when a provider hands back an empty body with no ``error``.
+
+    A ``{"content": "", "error": null}`` entry reads to the model as a successful fetch of an empty
+    page, and models fill that gap with invented page content (arXiv:2609.14758; replay on this exact
+    envelope with three weak models: 9.0% fabricated/relayed answers unsignalled vs 0/144 signalled,
+    see #52120 / #99533). Provider-level errors (Firecrawl statusCode >= 400 etc.) are kept verbatim —
+    only a falsy ``error`` is filled in.
+    """
+    for entry in results:
+        body = (entry.get("content") or "") + (entry.get("raw_content") or "")
+        if not entry.get("error") and not body.strip():
+            entry["error"] = EMPTY_CONTENT_ERROR
+    return results
+
+
 def _extract_error_json(error: str) -> str:
     return json.dumps({"success": False, "error": error}, ensure_ascii=False)
 
@@ -91,9 +115,6 @@ def _validate_extract_urls(urls: list[Any]):
     """Normalize model-supplied items and block URLs carrying secrets (percent-encoded forms are unquoted
     and checked too). Returns ``(normalized_urls, normalized_indices, invalid_urls, blocked_json)``;
     ``blocked_json`` is a whole-call refusal (exfiltration prevention) or None."""
-    from agent.redact import _PREFIX_RE
-    from urllib.parse import unquote
-
     normalized_urls, normalized_indices, invalid_urls = [], [], {}
     for index, item in enumerate(urls):
         _url = _web_extract_url(item)
@@ -101,7 +122,7 @@ def _validate_extract_urls(urls: list[Any]):
             invalid_urls[index] = _result_entry("", _INVALID_ITEM_ERROR.format(index))
             continue
         normalized_url = normalize_url_for_request(_url)
-        if any(_PREFIX_RE.search(c) for c in (_url, unquote(_url), normalized_url, unquote(normalized_url))):
+        if url_carries_secret(_url) or url_carries_secret(normalized_url):
             return _refuse_all(
                 "Blocked: URL contains what appears to be an API key or token. "
                 "Secrets must not be sent in URLs."
@@ -117,7 +138,7 @@ def _resolve_extract_provider(backend: str):
     A registered search-only backend is a typed error (never a silent switch). An unregistered name with
     a stored web selection is a strict-selection error; with no selection, fall through to the walk.
     """
-    from agent.web_search_registry import get_active_extract_provider, get_provider as _wsp_get_provider
+    from agent.web_search_registry import get_active_extract_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     provider = _wsp_get_provider(backend) if backend else None
     if provider is not None and provider.supports_extract():
         return provider, None
