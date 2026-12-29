@@ -1213,6 +1213,44 @@ _hf_apply2() {  # $1 = file name in HF2_DIR, $2 = target in the image, $3 = sha2
 }
 _hf_apply2 run_runtime.py /opt/hermes/gateway/run_runtime.py 4d61149381934bfc24bfcf2b51e1fb9cbce1a1b562c8037bce565be2b3b147b8
 
+# 8d-ter. RooSync hotfix 2026-12-29 (seat ai-01): REBASE du correctif 2026-12-26 sur l'amont v1.0.6.
+# Mesure 29/12 (sync upstream, a892beb8c6c, pyproject 1.0.6) : l'amont a MODIFIE gateway/run_runtime.py
+# (sha256 LF 0573bb4c91a30fc340feec70df37622a8ad4d8c27e23cd232f32f802f155deec, contre 4d611493... pour
+# v0.23.6) et CONTIENT toujours le controle d'origine de _build_profile_authority ("owner != home" ->
+# RuntimeError "session authority database does not belong to the reserved profile"). Consequence : sur
+# l'image nouvelle, la section 8d-bis saute (sha different du pre-correctif) et la passerelle REFUSERA
+# le lien state.db du volume natif -> refus n° 2 du tir 3, boucle ELOOP. Le correctif 2026-12-26 (les
+# deux memes hunks : l'aide _hf26_operator_store_link + l'appel au point d'usage) est donc REPOSE sur le
+# fichier v1.0.6 (roosync-cluster/hotfixes/20261229/run_runtime.py, sha patche c8fc17a0...).
+# Meme garde que 8d / 8d-bis : applique ONLY si le fichier de l'image porte le sha256 d'avant correctif
+# (un sync upstream ulterieur le change -> saute, jamais ecrase) et si la copie patchee est sur le volume
+# (deposee par roosync-cluster/hotfixes/20261229/). Idempotent : le marqueur HOTFIX dans le fichier ->
+# no-op. 8d-bis reste en place : il sert l'ancienne image (retour arriere) et saute sans bruit sur la
+# nouvelle (WARN explicite ci-dessus).
+HF3_DIR="$DATA/roosync-hotfixes/20261229"
+_hf_apply3() {  # $1 = file name in HF3_DIR, $2 = target in the image, $3 = sha256 pre-hotfix
+    if [ ! -f "$HF3_DIR/$1" ] || [ ! -f "$2" ]; then
+        echo "  -> hotfix 20261229 $1 not present (volume copy or image file missing) — skipped"
+        return 0
+    fi
+    if grep -q 'HOTFIX (seat/ai-01, 2026-12-29)' "$2" 2>/dev/null; then
+        echo "  -> hotfix 20261229 $1 already applied"
+        return 0
+    fi
+    _hf_cur=$(sha256sum "$2" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_hf_cur" != "$3" ]; then
+        echo "  -> WARN hotfix 20261229 $1 SKIPPED: $2 sha256 ${_hf_cur:-unreadable} != pre-hotfix $3 (upstream changed the file again) — la passerelle REFUSERA un lien state.db"
+        return 0
+    fi
+    cp -p "$2" "$2.pre-hotfix-20261229" 2>/dev/null || echo "  -> WARN could not save $2.pre-hotfix-20261229"
+    if cat "$HF3_DIR/$1" > "$2"; then
+        echo "  -> hotfix 20261229 $1 applied to $2"
+    else
+        echo "  -> WARN hotfix 20261229 $1 write failed on $2"
+    fi
+}
+_hf_apply3 run_runtime.py /opt/hermes/gateway/run_runtime.py 0573bb4c91a30fc340feec70df37622a8ad4d8c27e23cd232f32f802f155deec
+
 # 8e. state.db sur volume Docker NATIF (migration du 24/12, decision Maintenance 23/12 21:28Z).
 # La base vit dans le volume `hermes-state` monte sur /opt/state ; le chemin attendu par
 # Hermes (/opt/data/state.db) est un lien symbolique vers la cible native. Hermes resout le
