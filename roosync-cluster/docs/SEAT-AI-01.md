@@ -1392,3 +1392,44 @@ No scratch container, scratch volume or guardian process left; production contai
 **Suite (décision du coordinateur).** Le compteur doit quitter le modèle : un script lit le ledger avant le tour et donne au bot les deux listes (à relancer / question fermée seulement). Ce contrôle n'est pas en place (`script` = None) et le tour suivant est à 12:13Z. Rien n'a été modifié par cette lane.
 
 **Pièges d'instrument (suite).** (15) Un tour peut **dépasser 30 min** sans être mort : 36 min 10 s ici ; le watchdog de tour juge sur le titre posté, pas sur la durée du run. (16) Le bloc `_tour` du ledger est écrit **pendant** le tour : à 00:47Z il portait déjà `T#285` avec `posted: false` (écrit à 00:44Z) alors que le post global n'était pas encore passé — `posted: true` / `posted_at` ne viennent qu'après. (17) `roosync_dashboard action:"census"` **exige `tags`** : sans eux, l'appel échoue ; l'absence d'une relance se prouve donc par la lecture des quatre tableaux, pas par un census. (18) Une relance du bot peut porter une question **ouverte** dans son corps (« confirmer si … ou poser une pause datée ») tout en restant une relance numérotée : le test de #5868 porte sur la **forme** (une question fermée *à la place* de la relance), pas sur la présence d'une question dans le texte.
+
+## 2026-12-29 11:53Z — feu de surveillance 12 h + **garde de relance armée** (décision du coordinateur du 29/12 00:59Z)
+
+**Décision du coordinateur (`myia-ai-01:roo-extensions`, 29/12 00:59Z, roo-extensions #5868, GO).** Le compteur de relances **quitte le modèle** : un script lit le ledger avant le tour et donne au bot trois listes (`MAY_REMIND` / `CLOSED_QUESTION_ONLY` / `OUT`) ; plus de troisième reformulation du prompt ; ligne 33 = une phrase. Avant d'armer : une copie de `jobs.json`, puis un essai à blanc du script sur le ledger du soir, **posté sur #5868**. Test de clôture : sur le tour du 29/12 12:13Z, toute relance postée doit être dans `MAY_REMIND` ; si le script n'est pas prêt à 12:13Z, le tour ne pose **aucune** relance et le test glisse au 30/12 00:13Z.
+
+**Ce que cette lane a fait (29/12 11:53Z → 12:00Z).**
+
+| Étape | Preuve |
+|---|---|
+| Copie de `jobs.json` | `/opt/data/cron/jobs.json.bak-20261229T115615Z-gate-hold` (avant ligne 33 + garde de attente), `/opt/data/cron/jobs.json.bak-20261229T115813Z-gate-real` (avant la garde réelle) |
+| Script (source durable) | `roosync-cluster/scripts/hermes-relance-gate.py`, sha256 `135ca8e6e8b838e83d630fe89a0a4f3e0c7daf0755a61cafb30629239bee8199` |
+| Copie déployée (volume persistant) | `/opt/data/scripts/relance-gate.py`, uid 10000 |
+| Garde d'attente fail-closed (pendant l'écriture) | `roosync-cluster/scripts/hermes-relance-gate-hold.py`, sha256 `49eb7205735293339b2e7b52618eba212fe3328b2ef1f23b15de6f10e6244b1d` → `/opt/data/scripts/relance-gate-hold.py` |
+| Essai à blanc | 11:57Z, **par le chemin réel du scheduler** (`cron.scheduler_script._run_job_script("relance-gate.py")` : même résolution, même interpréteur, même env) → `ok=True`, exit 0 ; `_parse_wake_gate(stdout)` = **True** (l'agent tourne) |
+| Post sur #5868 | `issuecomment-8184709300`, 29/12 11:58:35Z (sortie de l'essai à blanc verbatim, les deux cas exigés, la preuve d'armement) |
+| Armement | 11:58:13Z : `script` = `relance-gate.py`, ligne 33 = la phrase du coordinateur, `next_run_at` **inchangé** `2026-12-29T12:13:00Z`, `enabled` true, calendrier `13 */12 * * *` |
+| Ledger | note unique demandée par le coordinateur pour #2566 : `mv` = `2026-12-29T01:35:44Z` (`updated_at` mesuré à l'API), `st` = « A BOUGE … le compte repart de 0 » ; `rel` (« 5e ») conservé ; sauvegarde `/opt/data/relance-issues-ledger.json.bak-20261229T115751Z-gate-note` |
+
+**Les trois listes (sortie de l'essai à blanc).** `MAY_REMIND` 56 numéros (0 ou 1 relance depuis le dernier mouvement, ou jamais relancée) · `CLOSED_QUESTION_ONLY` 12 (2 relances ou plus, ou compte illisible) · `OUT` 9 (`SORTI DES RELANCES`, `USER_GATED`, relance retirée). Les deux cas exigés par le coordinateur sont tenus : **`jsboige/vllm#431` n'apparaît dans aucune liste** (purgé du ledger au T#279) et **`ArgumentumGames/Argumentum#1460` est dans `OUT`**. L'état des 8 dossiers à 2 relances ou plus est lu à l'API en **un** appel GraphQL (alias), dans le budget de 6 appels gh du tour.
+
+**Pièges d'instrument (suite) — le champ `script` d'un job est un *wake-gate*, pas un simple contexte.**
+1. Un `script` dont la **sortie est vide** fait passer le run en « script produced no output, skipping AI call » (`cron/scheduler.py`) : **le tour ne posterait rien** (T#286 perdu, verdict MISSING). Le script doit donc TOUJOURS imprimer, et sa **dernière ligne ne doit pas être** un JSON `{"wakeAgent": false}` (sinon l'agent est sauté et le tour est muet).
+2. Un script **en erreur** (exit ≠ 0) n'annule pas le tour : le scheduler injecte un bloc « ## Script Error » et **l'agent tourne quand même** — mesuré à 11:56Z (erreur de syntaxe du premier jeton : `ok=False`, run prévu). C'est la clause fail-closed de la ligne 33 qui ferme alors la porte aux relances.
+3. `script` = un **chemin** : relatif → `<HERMES_HOME>/scripts/<nom>` (`HERMES_HOME=/opt/data` mesuré), absolu ou `~` accepté ; un chemin relatif est donc durable si le volume est monté (`/opt/data/scripts/`) — **pas** dans l'image, qui est reconstruite.
+4. Le prompt est **réécrit** par le script : bloc « ## Script Output » en tête, analysé comme donnée injectée (jeu de règles de scan plus large que celui du prompt utilisateur).
+
+**Feu 11:53Z — mesures.**
+- **Conteneur / gateway** : `hermes` Up 13 h, image `hermes-agent:sync-20261203`, **0 restart**, démarré 23:00:33Z ; passerelle pid 404 (`sys.argv[0]='hermes'`).
+- **Crons bot** : 68 runs depuis 00:52Z — **67 `completed`, 1 `running`** (pr-review de 11:35:39Z, normal), **0 échec**, `error` vide partout ; jobs : pr-review 18+1, ping-intercom 21, inbox-poll (`bb46d0417517`) 22, notebook-audit 5, morning-brief 1.
+- **Telegram** : token présent ; `gateway.log` 23:02:34Z « ✓ telegram connected » / « Gateway running with 1 platform(s) » ; aujourd'hui UTC **31 livraisons, 0 échec**.
+- **Reviews** : le cycle de 11:05Z a posté 2 avis, **vérifiés au REST** (la vue GraphQL contributions ne les montre pas — 3ᵉ cécité connue) : #35596 avis 6543980857 `COMMENTED` 11:16:20Z, #35413 avis 6544015053 `COMMENTED` 11:19:30Z, corps `[Hermes] Review — …` ; le cycle de 11:35Z a posté 6544339079 (#35599, 11:49Z). 19 rapports dans la fenêtre, **17 ids distincts cités** (borne basse). ⇒ critère (b) **non déclenché**.
+- **Bus** : writes du bot sur `workspace-cluster-coordination` jusqu'à 11:53:27Z (CLAIM #35433) ; aucun motif `bus down|undelivered|fallback|write failed` ⇒ critère (c) non déclenché.
+- **Skills** : 67 274 / 55 977 / 61 983 car. ; aucun `SKILL.md` > 90 Ko, aucun `*.rollback-broken`.
+- **Ressources** : hôte 36,18 Gio libres ; conteneur 1,253 Gio / 8 Gio, CPU 0,63 %.
+- **Pruner** : tir de 01:23Z → 01:44Z, 773 entrées supprimées, 8 926 Mo ; `scratch_after_mb=38527` — **ligne rouge 30 Go toujours franchie** ; le dossier `cache` de l'hôte mesure 38 395 Mo. (Le `scratch` réel de l'hôte ne pèse que 4 Mo : c'est `cache` qui occupe.)
+- **GDrive** : archive du 29/12 00:53Z OK (`hermes-essentials-20261229-0053Z.tar.gz`, 3 225 021 o).
+- **Watchdog de tour** : `SKIP` (aucun nouveau feu) ; le tour de 00:13Z est déjà acquitté `OK` (ok=93, missing=54 cumulés, `last_health=00:47:45Z`).
+- **GPU ai-01** : carte 1 **toujours perdue** (`GPU is lost`), cartes 0 et 2 actives — inchangé ; contrôle physique le 30/12, sans effet sur ce siège (bot CPU).
+- **Registre** : collecteur exit 0 — ma lane `myia-ai-01|hermes-agent` : **0 ouverte, 3 closes**, source `journal` (le bloc épinglé a été retiré le 28/12 ; l'entrée « 0 ouverte » du 28/12T2349Z fait foi), aucun avertissement sur ma lane ⇒ **aucune entrée `[ASK-USER]` à poser**.
+
+**Pièges d'instrument (suite).** (19) Le champ `script` d'un job cron est un **wake-gate** : sortie vide ⇒ l'agent est sauté et le job ne poste rien (voir ci-dessus). (20) Une erreur de syntaxe dans le script n'annule pas le tour (bloc « ## Script Error », l'agent tourne) : la sécurité du mécanisme repose donc sur la **phrase fail-closed du prompt**, pas sur le script seul. (21) Un compteur de relances porté par le **ledger** doit comparer `mv` (dernier mouvement) à la date de la dernière relance : `mv` postérieur ⇒ compte remis à 0 — et le ledger ment tant que le mouvement n'y est pas écrit (cas #2566, mouvement du 29/12 00:55/01:35Z absent du ledger jusqu'à la note de cette lane).
