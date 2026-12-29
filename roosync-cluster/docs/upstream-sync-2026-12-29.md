@@ -108,10 +108,32 @@ stays, for the old image). The predicate the hotfix imports is unchanged upstrea
 | image build | **DONE** — `hermes-agent:sync-20261229`, id `c7e6ebca873a`, **6.01 Go** (the old image is 4.75 Go: v1.0.6 carries more), built 29/12 16:01:52Z with the buildx builder `hermes-sync` (docker-container driver, **capped to 6 CPU / 16 Go** so the vllm instrumented GPU test keeps the host); log: `.tmp/reprise-20261229T1344Z/build-20261229.log` |
 | image content | stamp `version = "1.0.6+seat.20261229"` ✓ ; `/etc/cont-init.d/` carries `013-roosync-restore` + `014-roosync-backup` ✓ ; the Anthropic SDK module the §8c patch monkeypatches is present (`anthropic/lib/streaming/_messages.py`, SDK still pinned **0.125.0**, unchanged upstream) ✓ |
 | preservation backup | to do before the recreate (`hermes-essentials-<stamp>.tar.gz` on the GDrive share) |
-| rehearsal | **in progress** (`roosync-cluster/scripts/hermes-sync-rehearsal.py`, scratch home + scratch native volume, no secrets, no Telegram). Measured so far: §8d-ter **applies** the rebased hotfix on the new image and §8d-bis skips as expected; `verify_hotfix.py` inside the new image passes **as root (5/5 shapes) and as the gateway uid (3/3)**; the upstream hourly spillover sweep, measured on copies only: `retention_hours 336` (the seat's `sessions.retention_days` = 14), reference scan **36.1 s** over the 1.53 GB coherent backup (20 253 referenced names), sweep **231.8 s** over the reproduced archive set (20 481 files) removing **68** archives (1 301 + 82 files are older than 14 days, the other 1 315 are still referenced → kept). The sweep runs in the **housekeeping thread** (`gateway/run_housekeeping_disk.py` → `_housekeeping_chore`), not in the asyncio loop ⇒ it does not re-create the 23/12 freeze mechanism (that one was the 9p lock, removed by the native-volume migration). |
+| rehearsal | **PASS** (`roosync-cluster/scripts/hermes-sync-rehearsal.py`, scratch home + scratch native volume, no secrets, no Telegram). Phases 1-3 (29/12 17:11-17:13Z, scratch `sync-rehearsal-20261229j`): phase 2 (new image, native volume) **PASS** — tick, §8d-ter **applies** the rebased hotfix, §8d-bis skips as expected, `lien et cible appartiennent a hermes (uid 10000)`, the opener **switches the base to WAL** (`on-disk journal_mode was delete and has been switched to WAL`), `state.db` **absent** from the boot's cross-VM labels, header bytes 18-19 = `2 2`, sidecars present, **0** `asyncio.run.exception`, `verify_hotfix.py` **as root (5/5 shapes) and as the gateway uid (3/3)**; phase 3 (old image on the same base) **PASS** — tick, no JSONL fallback, 0 exception ⇒ **the rollback by image is real**. Phase 5 (29/12 17:13-17:15Z, scratch `sync-rehearsal-20261229k`) on a **copy of the seat's real 1.53 GB coherent backup**: new image **PASS** (tick **50 s** after start, WAL, sidecars, 0 exception, no store migration line — only the config schema 0 → 64), old image on the result **PASS** (tick **40 s**, no fallback) ⇒ the cut costs about a minute and the schema survives the round trip. The upstream hourly spillover sweep, measured on copies only: `retention_hours 336` (the seat's `sessions.retention_days` = 14), reference scan **36.1 s** over the 1.53 GB coherent backup (20 253 referenced names), sweep **231.8 s** over the reproduced archive set (20 481 files) removing **68** archives (1 301 + 82 files are older than 14 days, the other 1 315 are still referenced → kept). The sweep runs in the **housekeeping thread** (`gateway/run_housekeeping_disk.py` → `_housekeeping_chore`), not in the asyncio loop ⇒ it does not re-create the 23/12 freeze mechanism (that one was the 9p lock, removed by the native-volume migration). |
 | container recreate | **not by this lane** — the container belongs to `myia-ai-01:Maintenance`; `-v hermes-state:/opt/state` is mandatory |
 | hotfix deposit | `/opt/data/roosync-hotfixes/20261229/run_runtime.py` (LF bytes) **before** the recreate |
 | verification after | gateway, Telegram (pause lifted?), `unknown_execution` lines, `check-review-bodies.py`, watchdog format drift, `results.py` sweep behaviour |
+
+### 5.1 What the rehearsal had to get right before its verdict meant anything
+
+Nine passes ran (16:05 → 17:15Z). The first six produced verdicts that were **artefacts of the
+harness**, not facts about the image; each is listed here because the same trap awaits the next
+rehearsal on this seat.
+
+| # | Time (UTC) | Symptom | Cause (measured) | Fix in the harness |
+| --- | --- | --- | --- | --- |
+| 1 | 16:05 | phase 1 container `exited 1` | no provider configured → first-run guard refuses a non-TTY boot | stub writes a minimal `config.yaml` (dummy `custom` provider on a closed local port) |
+| 2 | 16:08 | `exited 2` | `unsafe_control_permissions`: a fresh Windows bind mount reads `0777`; **the check already existed in v0.23.6 and the live seat passes it** (`700 hermes:hermes`) | stub mirrors the live mode (`chown hermes:hermes`, `chmod 700`) |
+| 3 | 16:18 | `exited 0`, all three phases | the image has **no default CMD**; without `gateway run` the wrapper starts the interactive CLI, which exits 0 without a terminal | the run line carries `gateway run`, as the live container does |
+| 4 | 16:21 | no tick in 420 s while the gateway was up | the scheduler line is written to `/opt/data/logs/gateway.log`, **never** to `docker logs` | probe reads that file |
+| 5 | 16:40 | "tick after 0 s", checks on a container 1 s old | the tick line of the **previous** boot was still in the log | the probe reads past the pre-boot offset **and** keeps only lines stamped after the container's `StartedAt` (UTC) |
+| 6 | 16:43 | link not posed, no WAL | the phase-1 **ordinary file** was left in place; §8e never touches an ordinary file | phase 1 mirrors the migration script: base renamed and kept, `ln -s` + `chown -h 10000:10000` |
+| 7 | 16:46 | neither image ticks: `state.db is not writable: directory /opt/state is read-only for this user` | Docker creates a named volume root as `root:root 755`; the live seat's `/opt/state` is `10000:10000 770` | volume root handed to the gateway uid |
+| 8 | 17:01 | `wal_held = False` on a base proven in WAL | the descriptor probe samples one instant and the gateway opens its handles on demand — **the live seat, WAL proven at tir 4, showed 0 descriptor at 17:05Z** | verdict rests on durable facts: the opener's own line, header `2 2`, sidecars, no cross-VM label |
+| 9 | 17:08 | `header_wal = False` | `od` wrapped the 20-byte header on two 16-byte lines | one line of 20 values (`-w20`) |
+
+Limits of the proof, stated: the real-base pass (phase 5) ran on a **stub home** (no sessions, no
+skills, no MCP, no Telegram) with the real base alone, so it measures the store's opening and the
+schema round trip, not the live seat's full boot; and the descriptor probe is informational only.
 
 ## 6. What changed upstream that matters for this seat (v1.0.6 vs v0.23.6)
 
@@ -140,18 +162,32 @@ stays, for the old image). The predicate the hotfix imports is unchanged upstrea
    16:1xZ). It is not a blocker here, but any rehearsal on a **fresh** Windows bind mount reads
    `0777` and the boot exits 2 there (measured twice, 16:05Z and 16:08Z) — the rehearsal mirrors
    the live mode.
-3. **Schema migration on a 1.44 GB base.** v0.23.6 → v1.0.6 migrates the store at boot; if the
-   migration is forward-only, the old image can no longer open the migrated base ⇒ the rollback
-   path (image `sync-20261203`) must be tested by the round trip (§5, phase 3).
-4. **The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
+3. **Schema round trip — measured, the rollback by image is real.** On a copy of the real 1.53 GB
+   base the new image ticks 50 s after start with no store migration line, and the old image
+   (`sync-20261203`) reopens the result 40 s after start without falling back to JSONL (§5). The
+   preservation backup stays mandatory: it is the rollback for a failure that is not the schema.
+4. **The store opener now refuses a directory the gateway uid cannot write** — `persistence/sqlite/_state/repair.py:594`
+   ("`state.db is not writable: directory /opt/state is read-only for this user`"). The check is on
+   the **directory** of the volume, not on the file. The live `hermes-state` root is `10000:10000 770`
+   (measured 29/12 17:00Z) and a volume keeps its ownership across a recreate — but **a recreated
+   container must mount the existing volume `hermes-state`, never a fresh one**, and the post-checks
+   read `/opt/state`'s ownership when the gateway does not come up.
+5. **The image has no default CMD.** A container started without the explicit `gateway run`
+   command exits 0 a minute after boot ("Input is not a terminal"), s6 bringing the whole tree
+   down. The `docker run` line in the deployment note carries it; the migration script's recreate
+   line carries it too.
+6. **The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
    not substitute for it.
-5. `check-review-bodies.py` on the seat exits 2 (GraphQL contributions view lagging) — pre-existing,
+7. `check-review-bodies.py` on the seat exits 2 (GraphQL contributions view lagging) — pre-existing,
    the verdict is carried by the REST cross-check.
 
 ## 8. Rollback
 
 - The image `hermes-agent:sync-20261203` (and `sync-20261118`) are kept; the rollback is the image
-  path, as on 03/12 — **subject to risk 2** (the schema migration).
+  path, as on 03/12 — **the schema round trip is now measured** (§5, phase 5: the old image reopens
+  the migrated real base, tick 40 s, no fallback).
+- The **preservation backup** is the second line: it is the only rollback for a failure that is not
+  the schema (a broken script, a wrong volume, a lost link).
 - The old container is kept stopped and renamed before the recreate (as on 03/12: `hermes-pre-sync-…`),
   restart policy `no` — two pollers on the same bot token are forbidden.
 
