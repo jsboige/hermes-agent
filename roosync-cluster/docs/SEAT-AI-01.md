@@ -1454,3 +1454,44 @@ No scratch container, scratch volume or guardian process left; production contai
 
 **Piège d'instrument (22).** Un garde qui lit un champ écrit par le modèle (`rel`) hérite du **format** de ce champ : le bot a écrit `rel` comme avant le garde (sans compte) et n'a pas avancé `_tour` — le garde reste fail-closed, mais "compte illisible" devient le cas nominal pour ces dossiers. À lire au feu de 23:53Z puis au tour de 30/12 00:13Z.
 
+## 2026-12-29 15:08Z — `/reprise` après le redémarrage d'ai-01 (13:32:31Z, essai instrumenté de la GPU carte 1) : cron réarmé, bot revenu, conversation Telegram **toujours en pause**, synchro upstream **lancée**
+
+**Redémarrage demandé par le user** (13:15Z, via `vllm-88`) pour retrouver la **GPU carte 1** ; l'essai instrumenté de `vllm` tourne sur cette carte — cette lane ne lance rien sur le GPU. Siège = session `2236528d` (l'ancienne, `cbf0e988`, avait rendu la main à 13:16Z).
+
+| Preuve | Valeur |
+|---|---|
+| Cron de la lane | **réarmé** : `fd34604f` — `23 */12 * * *` — `/surveillance` — **seul** — prochain tir 00:53 locale 30/12 (`23:53Z` 29/12) ; aucun créneau manqué (le feu de 11:53Z avait été fait) |
+| `[REPRISE]` | posté 13:43:50Z (`hermes-reprise-20261229T1342Z-2236528d`), **après** `CronList` de preuve |
+| Conteneur `hermes` | `running` **depuis 13:34:16Z**, 0 restart ; passerelle 13:36:19Z, Telegram connecté 13:36:37Z, scheduler cron 13:36:42Z |
+| Runs coupés par le reboot | **0** (dernier heartbeat 13:31:38Z, rien en vol) ; aujourd'hui (lu 13:52Z) : 86 `completed` + 1 `running`, **0 failed** |
+| Jobs | 8 (6 actifs, 2 one-shots désactivés sous `operator-hold:`), **aucune pause** |
+| Garde de relance du tour | **a survécu au boot** : champ `script` = `relance-gate.py` (sha `135ca8e6…`), phrase fail-closed du prompt (l. 33) intacte ; prochain tour 30/12 00:13Z |
+| Canaux | inbox 1 231 messages / **0 unread** ; dashboards `workspace` / `global` / `machine` lus (`section:"all"`) |
+| #5868 | **closed** par le coordinateur 13:44:30Z (`issuecomment-8187518817`) — test de clôture tenu sur T#286 |
+| Tâches planifiées hôte | 6 `Hermes*` `Ready`, dernier résultat 0, re-tickées après le reboot |
+| Organes | escalades **exit 2** (80 en retard, 14 en attente, 1 595 réparées, **0 ouverte de ma lane**) ; manifeste fleet exit 0 (résidu WARN `qc-mcp`) ; deny-fallback `[CLEAN]` exit 0 ; clean-cycle exit 1 = `wrong_branch` (signal connu du siège) ; claudish en **relais** depuis 12:11:38Z, 4 060 réponses / 3 h |
+| Registre des questions user | collecteur exit 0 : ma lane **0 ouverte** (3 closes) ⇒ **aucune entrée `[ASK-USER]` à poser** |
+
+**La conversation Telegram est toujours en pause.** `gateway.log` l. 17 600 : `Native session startup recovery 20261023_232229_af540834 (/opt/data): unknown_execution` à 13:36:39Z — aucun message de l'user depuis (relé 14:55Z) ⇒ le remède reste **user : `/discard`** dans cette conversation (dit à l'user vers 13:51Z). L'amont v1.0.6 **ajoute** un avertissement au démarrage et une **ré-notification toutes les 900 s** (`00acf2946aa`, `8cc10e9d128` + `425d42affb4`, `gateway/session_ingress.py:282`) et ne met la pause que sur un vrai hold (`c46d33ad224`) — mais **la pause, elle, reste** : `/discard` demeure le remède.
+
+**Fin de la conversation précédente : lue EN PARTIE.** `conversation_browser` tronque la fin (le `view` de la fenêtre 1229-1233 omettait le dernier message et coupait le texte) ⇒ recoupé avec `seat-takeover.py` : dernier message user **13:18:19Z**, dernière écriture **13:20:53Z** (« Cause mesurée … remède immédiat ») ⇒ **la dernière tâche s'était arrêtée là : la MAJ upstream demandée par l'user** (obligation n° 1 de la reprise).
+
+**#5400 `[TASK]` branches** : 968 branches mesurées (581 `hermes/*` sans PR, 135 `fix/*`, 75 `feat/*`, 4 `sync/*`) ; le setting `delete_branch_on_merge` de la repo était `false` → **PATCHé `true`** (relu 14:26:49Z, `Cache-Control: no-cache` : la relecture immédiate avait rendu un `false` périmé) ; commentaire `issuecomment-8188731542` (14:27:25Z), avec la réserve : **merger #26 supprimerait `seat/ai-01` en distant**.
+
+### MAJ upstream (obligation n° 1, demande user 29/12 13:18Z)
+
+`git fetch upstream` à **14:00:10Z** : `upstream/main` = `a892beb8c6c` (29/12 13:44Z), `pyproject` **1.0.6**, **18 203 commits** depuis `a789234d31`. Branche **`sync/2026-12-29`** (depuis `sync/2026-12-03` = `a043ff2c8a2`) :
+
+| commit | heure (+0100) | contenu |
+|---|---|---|
+| `e024a41a90e` | 15:35:21 | merge amont : conflits résolus à la main — `pyproject.toml` → `version = "1.0.6"` ; `tests/agent/test_subdirectory_hints.py` → fichier amont (509 l.) + classe du fork `TestDeletedProcessCwd` (30 l.) ; 3 docs Atropos laissés aux chemins suggérés par git (blobs identiques aux copies du fork) |
+| `c4ffc0d9407` | 15:37:19 | merge `seat/ai-01` (77 commits, propre ; `scripts/check_no_tmp_literals.py` auto-mergé) |
+| `2fbe55dc8e2` | 15:41:48 | stamp `version = "1.0.6+seat.20261229"` |
+| `8a35e8880c3` | 16:0x | **rebase du correctif `state.db`** (§ ci-dessous) |
+
+**Delta résiduel après merge : 138 chemins** (132 présents seulement chez nous, dont **60 fichiers périmés** identiques à la dernière version amont, 3 fournisseurs de navigateur modifiés, le reste fork-owned ; 7 modifiés) ; **patch de fork non documenté** trouvé : `agent/subdirectory_hints.py` `_resolve_working_dir` (+32/−1) + ses tests.
+
+**Bloquant de déploiement mesuré.** L'amont v1.0.6 **change** `gateway/run_runtime.py` (sha256 LF `0573bb4c…`, contre `4d611493…` pour le fichier v0.23.6) et **conserve** le contrôle `if owner != home` de `_build_profile_authority` ⇒ **§8d-bis saute** sur la nouvelle image et la passerelle **refuserait** le lien `state.db` du volume natif (refus n° 2 du tir 3, boucle ELOOP). Correctif **rebassé** (mêmes deux hunks, marquee `HOTFIX (seat/ai-01, 2026-12-29)`, sha patché `c8fc17a0…`, `roosync-cluster/hotfixes/20261229/`) + **§8d-ter** dans `hermes-restore-config.sh` (§8d-bis gardé pour l'ancienne image) ; le prédicat de l'ouveur dont le correctif dépend est inchangé en amont (`persistence/sqlite/_state/dbfile.py:87 _is_operator_store_link`). Les **deux autres** correctifs du 23/12 face à v1.0.6 : `_holder.py` **corrigé par l'amont** (`list_meta_prefix` lit un préfixe comme plage bornée par l'index) ; `cron/github_review_guard.py` est **fork-owned** et porte déjà le correctif (sha `83db8dba…`, marqueur présent) ; `tools/results.py` **réécrit par l'amont** ⇒ le balayage horaire des archives **redevient actif** (il lit le store en `mode=ro` ; la motivation du correctif — la contention du verrou sur 9p — a disparu pour `state.db` depuis le tir 4) : **à mesurer sur une copie WAL réelle avant la recréation**.
+
+Reste à faire pour la recréation (détenue par `myia-ai-01:Maintenance` — **cette session ne recrée pas le conteneur**) : build de l'image `hermes-agent:sync-20261229`, répétition sur maquette (boot réel de l'image + hotfix + lien natif), dépôt des fichiers de correctif sur le volume `/opt/data/roosync-hotfixes/20261229/` **avant** la recréation, et **recreate avec `-v hermes-state:/opt/state`** (obligatoire : sans, base vide).
+
