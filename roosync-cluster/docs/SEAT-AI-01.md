@@ -1433,3 +1433,24 @@ No scratch container, scratch volume or guardian process left; production contai
 - **Registre** : collecteur exit 0 — ma lane `myia-ai-01|hermes-agent` : **0 ouverte, 3 closes**, source `journal` (le bloc épinglé a été retiré le 28/12 ; l'entrée « 0 ouverte » du 28/12T2349Z fait foi), aucun avertissement sur ma lane ⇒ **aucune entrée `[ASK-USER]` à poser**.
 
 **Pièges d'instrument (suite).** (19) Le champ `script` d'un job cron est un **wake-gate** : sortie vide ⇒ l'agent est sauté et le job ne poste rien (voir ci-dessus). (20) Une erreur de syntaxe dans le script n'annule pas le tour (bloc « ## Script Error », l'agent tourne) : la sécurité du mécanisme repose donc sur la **phrase fail-closed du prompt**, pas sur le script seul. (21) Un compteur de relances porté par le **ledger** doit comparer `mv` (dernier mouvement) à la date de la dernière relance : `mv` postérieur ⇒ compte remis à 0 — et le ledger ment tant que le mouvement n'y est pas écrit (cas #2566, mouvement du 29/12 00:55/01:35Z absent du ledger jusqu'à la note de cette lane).
+
+## 2026-12-29 13:07Z — test de clôture #5868 sur le tour T#286 (12:13Z) sous garde réelle : **TENU** (one-shot `f4a9f409`)
+
+**Verdict : la garde tient pour T#286.** Tour `hermes-cluster-tour-ai01` : dispatché 12:13:39Z, terminé 12:20:31Z (6 min 51 s, `completed`) ; rapport `2026-12-29_12-20-30.md` (15 844 o, `Prompt Characters: 15152`, `Response Characters: 365`) ; bloc `## Script Output` présent dans le prompt (l. 14-23) ⇒ le script a tourné et l'agent aussi (outils MCP appelés).
+
+| Preuve | Valeur |
+|---|---|
+| Sortie réelle du garde | `REMINDERS_ALLOWED=oui`, **MAY_REMIND 59**, **CLOSED_QUESTION_ONLY 12**, **OUT 9**, NOTE = « etat lu a l'API en 1 appel GraphQL pour 7 dossiers ; budget du tour : 6 appels gh » |
+| Écart avec l'essai à blanc posté 11:58:35Z (`issuecomment-8184709300`) | **zéro** : 59/12/9 identiques, aucune entrée ajoutée ni retirée (diff entrée par entrée) |
+| Relances postées par le tour | `jsboige/claudish#82` (intercom workspace-claudish msg 16, 12:18:18.085Z) et `jsboige/vllm#81` (workspace-vllm msg 11, 12:18:39.550Z) — **toutes deux dans `MAY_REMIND`** |
+| Autre relance ? | non : le ledger (mtime 12:19:07Z) n'a que **2** entrées dont le `rel` porte `T#286` ; `roo-extensions#4737` et `#5338` ne le citent que dans `st` (« sans relance T#286 ») ; les intercoms live roo-extensions / Argumentum / jsboige-mcp-servers / nanoclaw ne portent aucun post hermes-agent après 12:13Z |
+| `#2566` | note de la lane préservée (`mv` = 2026-12-29T01:35:44Z inchangé) ; reste dans `MAY_REMIND` |
+| T#286 | posté sur `global` à 12:20Z (`cluster-health-T286`) |
+| Commentaire | `issuecomment-8186482145` (13:07:04Z, 4 789 c., en anglais) — lecture seule, rien modifié (prompt, garde, ledger, config) |
+
+**Deux observations, sans action (pas de 3ᵉ reformulation — décision coordinateur 29/12 00:59Z).**
+1. **Le bloc `_tour` n'a pas avancé** : après le run, `_tour.last` = `T#285`, `_tour.at` = `2026-12-29T00:44Z`, `_meta.last_tour` = `T#285`. Le bot n'a réécrit que les deux `rel` et les lignes `st` (`T#286 (gh 12:17Z) …`). Le numéro du tour suivant se lit sur le dashboard live (ETAPE 0) ⇒ le numéro n'est pas perdu ; l'historique de tour du ledger s'arrête à T#285.
+2. **`rel` écrit sans compte** : `2026-12-29T12:18Z hermes T#286` (pas de `(1re)`). La regex de compte du garde (`\((\d+)\s*(?:e|re|er)\b`) ne lit donc aucun nombre : au tour suivant, ces deux dossiers seront lus **compte illisible → `CLOSED_QUESTION_ONLY`** (une question fermée, pas de relance) sauf mouvement à l'API. C'est la règle conservatrice spécifiée (le compte quitte le modèle), mais le format de ledger du bot ne produit aucun compte lisible pour une relance qu'il poste ⇒ à ne pas confondre avec une « 2ᵉ relance » la prochaine fois.
+
+**Piège d'instrument (22).** Un garde qui lit un champ écrit par le modèle (`rel`) hérite du **format** de ce champ : le bot a écrit `rel` comme avant le garde (sans compte) et n'a pas avancé `_tour` — le garde reste fail-closed, mais "compte illisible" devient le cas nominal pour ces dossiers. À lire au feu de 23:53Z puis au tour de 30/12 00:13Z.
+
