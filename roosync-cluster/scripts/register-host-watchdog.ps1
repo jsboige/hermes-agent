@@ -15,10 +15,10 @@
 #   .\register-host-watchdog.ps1 -Watchdog review -Apply   # write launcher + register task
 
 param(
-    [ValidateSet("cron-output", "review", "cluster-tour", "gdrive-backup")]
+    [ValidateSet("cron-output", "review", "cluster-tour", "gdrive-backup", "state-backup")]
     [string]$Watchdog = "cron-output",
     [string]$LauncherDir = "C:\ProgramData\claude-hidden-launchers",
-    [int]$IntervalMinutes = 30,
+    [int]$IntervalMinutes = 0,   # 0 = intervalle par defaut de l'organe (30 min)
     [switch]$Apply
 )
 
@@ -36,7 +36,16 @@ $organ = @{
     # carries NO <Repetition> block and the trigger rewrite below skips this organ
     # entirely, so it stays daily (a 30-min repetition would mean 48 backups/day).
     "gdrive-backup" = @{ TaskName = "Hermes-GDrive-Backup"; StartMinute = 113; Daily = $true; Script = "hermes-gdrive-backup-daily.ps1" }
+    # Copie COHERENTE horaire de state.db (migration du 24/12 : la base est dans un
+    # volume Docker natif, les sauvegardes lisent /opt/data/state-backup.db).
+    # :17 local, une fois par heure (IntervalMinutes 60) - distinct des autres organes.
+    "state-backup" = @{ TaskName = "Hermes-State-Backup"; StartMinute = 17; Interval = 60; Script = "hermes-state-backup-hourly.ps1" }
 }[$Watchdog]
+# Intervalle : celui de l'organe (les tick organs = 30 min, la copie horaire = 60),
+# sauf valeur passee explicitement en parametre.
+if ($IntervalMinutes -le 0) {
+    $IntervalMinutes = $(if ($organ.Interval) { $organ.Interval } else { 30 })
+}
 $TaskName = $organ.TaskName
 $StartMinute = $organ.StartMinute
 $TemplatePath = "$PSScriptRoot\hermes-$Watchdog-watchdog-task.xml"

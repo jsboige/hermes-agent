@@ -8,8 +8,11 @@
 # (measured drift :53 -> :33 -> :24 on 25/10), so the pass silently stopped
 # happening. A backup must not depend on which minute a cron lands on.
 #
-# Sunday (UTC) adds -Weekly: state.db (the conversation history whose loss
-# motivated the mandate). Log: roosync-cluster/logs/gdrive-backup.log.
+# Sunday (UTC) adds -Weekly: the state database (the conversation history whose
+# loss motivated the mandate). Since the 24/12 migration that file is
+# `state-backup.db`, the COHERENT copy written hourly by the SQLite backup API
+# (the base itself lives in a native Docker volume). Log:
+# roosync-cluster/logs/gdrive-backup.log.
 # Read the LOG, not only LastTaskResult: an exit code can be red while the work
 # succeeded (measured on the NanoClaw backup, 24/10), and green proves nothing
 # about what was produced. Verify: newest hermes-essentials-*.tar.gz < 26h old.
@@ -31,7 +34,7 @@ try {
     if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Force $LogDir | Out-Null }
     $isSunday = ([DateTimeOffset]::UtcNow.DayOfWeek -eq [DayOfWeek]::Sunday)
     $doWeekly = $Weekly -or $isSunday
-    Write-Log ("start essentials" + $(if ($doWeekly) { " + weekly state.db (Sunday or -Weekly)" } else { "" }))
+    Write-Log ("start essentials" + $(if ($doWeekly) { " + weekly state database (Sunday or -Weekly)" } else { "" }))
     $script = Join-Path $PSScriptRoot "hermes-backup-essentials.ps1"
     if ($doWeekly) { & $script -Weekly } else { & $script }
     if ($LASTEXITCODE -ne 0) { throw "essentials exited $LASTEXITCODE" }

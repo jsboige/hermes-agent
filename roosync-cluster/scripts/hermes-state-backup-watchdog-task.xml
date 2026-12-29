@@ -1,0 +1,50 @@
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <URI>\Hermes-State-Backup</URI>
+    <Description>Copie COHERENTE horaire de state.db (API de sauvegarde SQLite) vers /opt/data/state-backup.db, sur le montage Windows. Depuis la migration du 24/12, la base vit dans un volume Docker natif (/opt/state/state.db) : les trois sauvegardes (hermes-backup.ps1, 014-roosync-backup, copie Drive) lisent ce fichier-la et ne lisent plus jamais une base ouverte. Declencheur toutes les heures a :17 locale (hors des minutes des autres organes : 07/37, 11/41, 19/49, 53). Verifier le LOG roosync-cluster/logs/state-backup.log ET le fichier produit, pas seulement LastTaskResult.</Description>
+    <Author>Hermes Agent workspace</Author>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <!-- TEMPLATE, not registerable as-is: Task Scheduler rejects an empty
+           UserId and this repo is a public fork, so no SID is versioned.
+           register-host-watchdog.ps1 -Watchdog state-backup substitutes it
+           (dry run by default, -Apply to register). -->
+      <UserId>__USER_SID__</UserId>
+      <LogonType>InteractiveToken</LogonType>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT45M</ExecutionTimeLimit>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <RestartOnFailure>
+      <Count>2</Count>
+      <Interval>PT5M</Interval>
+    </RestartOnFailure>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+    </IdleSettings>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+  <Triggers>
+    <!-- TimeTrigger + Repetition = toutes les heures (la lecon du 26/10 porte sur un
+         TimeTrigger SANS Repetition : il ne tire qu'une fois et laisse NextRunTime a
+         null ; le Repetition est ce qui fait repeter). L'intervalle et la minute de
+         depart sont reecrits a l'installation par register-host-watchdog.ps1. -->
+    <TimeTrigger>
+      <StartBoundary>2026-12-24T00:17:00+01:00</StartBoundary>
+      <Repetition>
+        <Interval>PT60M</Interval>
+      </Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Actions Context="Author">
+    <Exec>
+      <Command>wscript.exe</Command>
+      <Arguments>//B //Nologo "C:\ProgramData\claude-hidden-launchers\Hermes-State-Backup.vbs"</Arguments>
+    </Exec>
+  </Actions>
+</Task>

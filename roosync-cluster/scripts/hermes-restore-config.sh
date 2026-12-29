@@ -31,7 +31,29 @@ fi
 # msg-20260807T185007-xvk0jc) after the z.ai-native fallback was rejected by user
 # as not following claudish's instructions. GLM_API_KEY retained for aux tasks
 # (compression, image, browser, web).
-echo "  -> Setting model: claude-sonnet-4-6 (anthropic wire via claudish -> gc@glm-5.2)"
+# 2026-12-15 (ai-01 seat): HERMES_MAIN_MODEL (non-secret, .env.secrets) switches the main model
+# to an EXACT model id carried by the dedicated `hermes-bot` hub key (user decision 15/12:
+# "same kind of resources as nanoclaw", relayed by myia-po-2025:claudish) and, ONLY when
+# HERMES_FALLBACK_MODEL is set, a fallback_providers chain. The fallback is opt-in since
+# 2026-12-16: zai/glm-4.5-air returned HTTP 502 "All 2 providers failed for model
+# 'glm-4.5-air'" at the hub, so a 429 on glm-5.3 (retryable on the primary) switched the
+# run to a dead model and killed it (3 runs, 15/12 20:07 x2 and 23:47).
+# Unset HERMES_MAIN_MODEL -> previous behaviour, so the po-2026 seat is untouched. The value
+# is applied in the custom-provider block below (after the sed, which normalises old names).
+# 2026-12-23 (ai-01 seat): the fallback is re-enabled on THIS seat with
+# HERMES_FALLBACK_MODEL=claude-sonnet-4-6 (measurements: roosync-cluster/docs/SEAT-AI-01.md).
+# The hub key 'hermes-bot' allow-lists claude-sonnet-4-6, glm-4.5-air, glm-5.3, local-agent
+# (403 on every other catalogue model), and on this seat the zai route IS the hub with the
+# SAME key (GLM_BASE_URL == ANTHROPIC_BASE_URL) -> the fallback buys a model swap, not a
+# separate quota. glm-4.5-air is not the choice: 2 timeouts at 60 s on the anthropic wire
+# (23/12 23:30Z); claude-sonnet-4-6 answered 4/4 in 1.3-2.8 s, served by glm-5.4.
+# Verified: `hermes fallback check --live` -> Config ok / Auth ok / Live ok / 5124 ms.
+# The mechanism below is unchanged (variable in, chain out); only the value moved.
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    echo "  -> Setting model: $HERMES_MAIN_MODEL (exact id on the dedicated hermes-bot key; fallback=${HERMES_FALLBACK_MODEL:-none})"
+else
+    echo "  -> Setting model: claude-sonnet-4-6 (anthropic wire via claudish -> gc@glm-5.2)"
+fi
 # Extended regex, optional quotes — robust to upstream stage2-hook format changes.
 sed -i -E 's/^  default: "?(anthropic\/claude-opus-4\.6|claude-sonnet-4-6|glm-5\.2|glm-5-turbo)"?$/  default: "claude-sonnet-4-6"/' "$DATA/config.yaml"
 
@@ -179,9 +201,25 @@ machine = os.environ.get("CLAUDISH_MACHINE", "").strip()
 if machine:
     entry["extra_headers"] = {"X-Claudish-Machine": machine}
 d["custom_providers"] = [entry]
+# HERMES_MAIN_MODEL set -> exact main model; HERMES_FALLBACK_MODEL set -> fallback chain.
+# fallback_providers is a ROOT key (hermes_cli/config_defaults.py DEFAULT_CONFIG; config.py:
+# "Move fallback_model to the top level of config.yaml") — never nest it under model:.
+# The fallback is OPT-IN since 2026-12-16 (measured: zai/glm-4.5-air = HTTP 502 at the hub;
+# with the chain on, a 429 on glm-5.3 fell back to the dead model and killed the run instead
+# of retrying the primary). Unset -> the chain is removed again at the next boot.
+main_model = os.environ.get("HERMES_MAIN_MODEL", "").strip()
+fb_model = os.environ.get("HERMES_FALLBACK_MODEL", "").strip()
+if main_model:
+    d.setdefault("model", {})["default"] = main_model
+if main_model and fb_model:
+    d["fallback_providers"] = [{"provider": "zai", "model": fb_model}]
+else:
+    d.pop("fallback_providers", None)
 y.dump(d, open(p, "w"))
 print("     model.provider=claudish + custom_providers entry"
-      + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)"))
+      + (f" (X-Claudish-Machine: {machine})" if machine else " (no CLAUDISH_MACHINE: hub infers the lane)")
+      + (f" model.default={main_model}" if main_model else "")
+      + (f" + fallback_providers=[zai/{fb_model}]" if main_model and fb_model else ""))
 PYEOF
 
 # Require secrets — NO hardcoded fallbacks
@@ -224,6 +262,38 @@ stt:
     base_url: "https://whisper-api.myia.io/v1"
     api_key: "${STT_API_KEY}"
 EOF
+
+# 2b. ai-01 seat (HERMES_MAIN_MODEL set): compression via the claudish route, reasoning off.
+# 2026-12-17 (feu 23:53Z). glm-4.5-air on the hub dies in bursts during the z.ai plan walls
+# (HTTP 502 all_providers_failed — its second stage is a dead OpenRouter 401), and every
+# compression pays the failed detour before falling back to the main model, which then
+# truncates mid-summary during the same walls (finish_reason=length): 15 aborts / 34 attempts
+# over 24 h (15/12 18:45Z -> 16/12 22:30Z), 0 run lost. Measured 17/12 in a dry-run on a copy
+# through the real code path: custom:claudish/glm-5.3 on the Messages wire -> HTTP 200,
+# finish=stop, 9,029 completion tokens with reasoning_effort none (18,706 with reasoning on).
+# The OpenAI wire caps the same summary at 4,096 tokens (all burned in reasoning, 0 content):
+# never route compression through /v1/chat/completions. The trigger is PINNED to the old aux
+# window (202,752 tokens) so the cadence does not move; the 0.24 threshold the 1c step writes
+# never applied on this seat (no yq in the image, and no `  threshold: 0.5` line to sed).
+# po-2026 (HERMES_MAIN_MODEL unset) is untouched.
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+python3 - "$DATA/config.yaml" << 'PYEOF'
+import sys
+from ruamel.yaml import YAML
+p = sys.argv[1]
+y = YAML(typ="rt")
+d = y.load(open(p, encoding="utf-8"))
+aux = d.setdefault("auxiliary", {})
+comp = dict(aux.get("compression") or {})
+comp["provider"] = "custom:claudish"
+comp["model"] = "glm-5.3"
+comp["reasoning_effort"] = "none"
+aux["compression"] = comp
+d.setdefault("compression", {})["threshold_tokens"] = 180000
+y.dump(d, open(p, "w", encoding="utf-8"))
+print("     auxiliary.compression -> custom:claudish/glm-5.3 (reasoning_effort none), compression.threshold_tokens=180000")
+PYEOF
+fi
 
 # 3b. MCP servers — detect if ai-01 proxy is available, fallback to local
 # Boot race (measured ai-01 2026-10-16 21:12Z): hermes and the proxy container
@@ -414,6 +484,11 @@ GLM_BASE_URL="$GLM_BASE_URL"
 # so x-proxy-key cannot be sent via env regardless; if claudish later enforces it,
 # a custom_providers block (transport: anthropic_messages + extra_headers) is the
 # only mechanism. NEVER log the key.
+# UPDATE 2026-12-15 (ai-01 seat): CLAUDISH_PROXY_KEY now carries the DEDICATED scoped key
+# hermes-bot (allowModels claude-sonnet-4-6, glm-4.5-air, glm-5.3; concurrency 6), which
+# REPLACED the fleet key in .env.secrets. Main model = HERMES_MAIN_MODEL (glm-5.3), fallback
+# zai/glm-4.5-air; both ride this key. Scope probed 15/12 12:23Z without printing the value:
+# glm-4.5-air -> 200, glm-5.3 -> 200, glm-5.4 (off-list) -> 403 permission_error.
 # UPDATE 2026-10-14 (ai-01 seat): the hub now ENFORCES the proxy key — a request
 # with x-api-key=placeholder gets 401 "keyless request for claude-sonnet-4-6
 # resolves to a server-held credential (glm-5.3) — proxy key required". Probed:
@@ -469,13 +544,22 @@ for job in data.get('jobs', []):
         job['schedule'] = {'kind': 'cron', 'expr': sched, 'display': sched}
     if job.get('repeat') == 'forever':
         job['repeat'] = None
-    # Remove toolset restrictions — cluster crons need full access
-    if 'enabled_toolsets' in job:
+    # Remove toolset restrictions — cluster crons need full access. A ONE-SHOT's allowlist is
+    # deliberate (an operator guard: the digestion jobs run with ["file","no_mcp"] — no terminal,
+    # no MCP), so it is kept. Measured 2026-12-11: the unconditional delete had stripped it.
+    _sched = job.get('schedule') if isinstance(job.get('schedule'), dict) else {}
+    _is_once = _sched.get('kind') == 'once'
+    _repeat = job.get('repeat') if isinstance(job.get('repeat'), dict) else {}
+    _spent = _is_once and isinstance(_repeat.get('times'), int) and _repeat.get('completed', 0) >= _repeat['times']
+    if 'enabled_toolsets' in job and not _is_once:
         del job['enabled_toolsets']
     # Re-enable paused jobs — except an explicit operator hold (paused_reason
     # prefixed 'operator-hold:'), which only the operator lifts. This script runs
     # on every boot, so without the exception a deliberate hold dies at restart.
-    if job.get('enabled') is False and not str(job.get('paused_reason') or '').startswith('operator-hold:'):
+    # A SPENT one-shot (repeat limit reached) is left as the scheduler wrote it: re-enabling it
+    # at every boot flipped two finished digestion jobs back to enabled+scheduled
+    # (measured 2026-12-11 00:14Z; only cron.jobs.claim_dispatch kept them from re-running).
+    if job.get('enabled') is False and not _spent and not str(job.get('paused_reason') or '').startswith('operator-hold:'):
         job['enabled'] = True
         job.pop('paused_at', None)
         job.pop('paused_reason', None)
@@ -1053,6 +1137,142 @@ ZCEOF
 echo "import zz_claudish_thinking_patch" > "$SP_DIR/zz_claudish_thinking_patch.pth"
 echo "  -> Anthropic SDK streaming hardening installed (sitecustomize)"
 
+# 8d. RooSync hotfix 2026-12-23 (seat ai-01): state.db scan hotspots — gateway freeze loop.
+# Evidence: roosync-cluster/docs/SEAT-AI-01.md ("2026-12-23 soir — gels de la passerelle"),
+# ticket Q18 on the global dashboard. Applied ONLY when the image file still matches the sha256
+# of the pre-hotfix original (an upstream sync that changes the file -> skipped, never
+# overwritten) and the patched copy is present on the volume (deployed from
+# roosync-cluster/hotfixes/20261223/). Idempotent: the HOTFIX marker in the file -> no-op.
+#   _holder.py  list_meta_prefix: LIKE scan -> primary-key range. The 5 s heartbeat poller held
+#               the exclusive state.db lock for a 18 922-row / 66.8 MB SCAN every 5 s.
+#   results.py  cleanup_spillover_cache: returns 0 (no store read, no deletion). The hourly age
+#               sweep iterated every message's content (1.3 GB) under the same lock.
+HF_DIR="$DATA/roosync-hotfixes/20261223"
+_hf_apply() {  # $1 = file name in HF_DIR, $2 = target in the image, $3 = sha256 pre-hotfix
+    if [ ! -f "$HF_DIR/$1" ] || [ ! -f "$2" ]; then
+        echo "  -> hotfix $1 not present (volume copy or image file missing) — skipped"
+        return 0
+    fi
+    if grep -q 'HOTFIX (seat/ai-01, 2026-12-23)' "$2" 2>/dev/null; then
+        echo "  -> hotfix $1 already applied"
+        return 0
+    fi
+    _hf_cur=$(sha256sum "$2" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_hf_cur" != "$3" ]; then
+        echo "  -> WARN hotfix $1 SKIPPED: $2 sha256 ${_hf_cur:-unreadable} != pre-hotfix $3 (upstream changed the file)"
+        return 0
+    fi
+    cp -p "$2" "$2.pre-hotfix-20261223" 2>/dev/null || echo "  -> WARN could not save $2.pre-hotfix-20261223"
+    if cat "$HF_DIR/$1" > "$2"; then
+        echo "  -> hotfix $1 applied to $2"
+    else
+        echo "  -> WARN hotfix $1 write failed on $2"
+    fi
+}
+_hf_apply _holder.py /opt/hermes/persistence/sqlite/_holder.py b289c69a3448f7e2e1e470b4740cbc9b5a35cf12cc1407b459aeee5dce5aad4f
+_hf_apply results.py /opt/hermes/tools/results.py a7a518701abaf521c5fe87f3668b6deb41950e58d2aba7db3148e647effab900
+_hf_apply github_review_guard.py /opt/hermes/cron/github_review_guard.py bec0d4a197f476853f28e88cac8b2d849749812eda01618698e131c2f905fef3
+
+# 8d-bis. RooSync hotfix 2026-12-26 (seat ai-01): a `state.db` operator store link belongs to its profile.
+# Mesure 26/12 (tir 3 de la migration, 16:39-16:53Z) : 36 plantages de la passerelle. Deux refus dans
+# l'image :
+#   (1) l'ouvreur du store n'accepte un lien `state.db` que s'il appartient a l'uid du processus ET s'il
+#       pointe vers un fichier de ce meme uid (persistence/sqlite/_state/dbfile.py, #145075). Le lien
+#       etait pose par root -> ELOOP. Corrige cote script de migration et section 8e (proprietaire) ;
+#   (2) une fois le lien accepte, gateway/run_runtime.py::_build_profile_authority resout le chemin du
+#       store et exige que son dossier parent soit le home (/opt/state != /opt/data) ->
+#       "session authority database does not belong to the reserved profile". Le fichier corrige fait
+#       confiance au MEME lien que l'ouvreur accepte deja (meme predicat) ; tout autre chemin garde le
+#       controle d'origine. Preuve : la vraie passerelle de l'image, sur maquette puis sur la copie
+#       reelle, atteint "Cron scheduler will tick" en ~20 s et tient le WAL
+#       (roosync-cluster/docs/SEAT-AI-01.md, 26/12 17:38-17:51Z).
+# Meme garde que 8d : applique ONLY si le fichier de l'image porte le sha256 d'avant correctif (un sync
+# upstream qui le change -> saute, jamais ecrase) et si la copie patchee est sur le volume (deposee
+# par roosync-cluster/hotfixes/20261226/). Idempotent : le marqueur HOTFIX dans le fichier -> no-op.
+HF2_DIR="$DATA/roosync-hotfixes/20261226"
+_hf_apply2() {  # $1 = file name in HF2_DIR, $2 = target in the image, $3 = sha256 pre-hotfix
+    if [ ! -f "$HF2_DIR/$1" ] || [ ! -f "$2" ]; then
+        echo "  -> hotfix 20261226 $1 not present (volume copy or image file missing) — skipped"
+        return 0
+    fi
+    if grep -q 'HOTFIX (seat/ai-01, 2026-12-26)' "$2" 2>/dev/null; then
+        echo "  -> hotfix 20261226 $1 already applied"
+        return 0
+    fi
+    _hf_cur=$(sha256sum "$2" 2>/dev/null | cut -d' ' -f1)
+    if [ "$_hf_cur" != "$3" ]; then
+        echo "  -> WARN hotfix 20261226 $1 SKIPPED: $2 sha256 ${_hf_cur:-unreadable} != pre-hotfix $3 (upstream changed the file) — la passerelle REFUSERA un lien state.db"
+        return 0
+    fi
+    cp -p "$2" "$2.pre-hotfix-20261226" 2>/dev/null || echo "  -> WARN could not save $2.pre-hotfix-20261226"
+    if cat "$HF2_DIR/$1" > "$2"; then
+        echo "  -> hotfix 20261226 $1 applied to $2"
+    else
+        echo "  -> WARN hotfix 20261226 $1 write failed on $2"
+    fi
+}
+_hf_apply2 run_runtime.py /opt/hermes/gateway/run_runtime.py 4d61149381934bfc24bfcf2b51e1fb9cbce1a1b562c8037bce565be2b3b147b8
+
+# 8e. state.db sur volume Docker NATIF (migration du 24/12, decision Maintenance 23/12 21:28Z).
+# La base vit dans le volume `hermes-state` monte sur /opt/state ; le chemin attendu par
+# Hermes (/opt/data/state.db) est un lien symbolique vers la cible native. Hermes resout le
+# lien (os.path.realpath) et voit donc un chemin NATIF : SQLite accepte WAL et le pool de
+# lecteurs `mode=ro` s'active. Sur 9p, WAL etait refuse (journal_mode=delete) => lecture et
+# ecriture sous le meme verrou exclusif : 17 echecs de patience d'ecriture en 3 h 35 le 23/12.
+# Mesures : roosync-cluster/docs/SEAT-AI-01.md ("2026-12-24 - migration state.db hors 9p").
+# Securite : un fichier ordinaire n'est JAMAIS efface (il peut porter des donnees) ; si la
+# cible native manque, on ne fabrique pas de base vide cote volume (une base neuve ferait
+# croire a une perte de sessions) et l'ouvreur du store refuse un lien pend (#145075) : la
+# passerelle ne demarre alors PAS (boucle ELOOP visible dans gateway-exit-diag.log) -> c'est
+# une panne qui se voit, pas une perte silencieuse. Remede : recreer le conteneur avec
+# -v hermes-state:/opt/state (la copie native est intacte dans le volume).
+# Proprietaire du lien (mesure 26/12, tir 3 de la migration) : l'ouvreur du store
+# (persistence/sqlite/_state/dbfile.py, #145075) n'accepte un lien `state.db` que s'il appartient a
+# l'uid de la passerelle ET s'il pointe vers un fichier de ce meme uid. Un lien pose par root est
+# refuse : ELOOP, la passerelle boucle (36 plantages, 16:39-16:53Z). cont-init tourne en root : tout
+# lien passe ici est rendu a hermes (lchown sur le lien seul, jamais sur la cible).
+_state_link_to_hermes() {  # $1 = le lien symbolique
+    chown -h "$(id -u hermes):$(id -g hermes)" "$1" 2>/dev/null \
+        || echo "  -> WARN state.db : le lien n'a pas pu etre rendu a hermes (chown -h impossible)"
+}
+STATE_VOL_DIR="/opt/state"
+STATE_DB_TARGET="$STATE_VOL_DIR/state.db"
+STATE_DB_LINK="$DATA/state.db"
+if [ -f "$STATE_DB_TARGET" ]; then
+    if [ -L "$STATE_DB_LINK" ] && [ "$(readlink "$STATE_DB_LINK")" = "$STATE_DB_TARGET" ]; then
+        _state_link_to_hermes "$STATE_DB_LINK"
+        echo "  -> state.db : lien deja pose vers $STATE_DB_TARGET"
+    elif [ -e "$STATE_DB_LINK" ] && [ ! -L "$STATE_DB_LINK" ]; then
+        echo "  -> WARN state.db est un fichier ordinaire (pas un lien) : le volume natif n'est pas utilise"
+    else
+        rm -f "$STATE_DB_LINK" 2>/dev/null
+        if ln -s "$STATE_DB_TARGET" "$STATE_DB_LINK" 2>/dev/null; then
+            _state_link_to_hermes "$STATE_DB_LINK"
+            echo "  -> state.db : lien pose vers $STATE_DB_TARGET"
+        else
+            echo "  -> WARN state.db : creation du lien impossible sur ce montage"
+        fi
+    fi
+    if [ -L "$STATE_DB_LINK" ]; then
+        # `|| echo "?"` : sous `set -e` une substitution en echec ferait tomber le script de boot.
+        _lu=$(stat -c %u "$STATE_DB_LINK" 2>/dev/null || echo "?")
+        _tu=$(stat -c %u "$STATE_DB_TARGET" 2>/dev/null || echo "?")
+        _hu=$(id -u hermes 2>/dev/null || echo "")
+        if [ -n "$_hu" ] && [ "$_lu" = "$_hu" ] && [ "$_tu" = "$_hu" ]; then
+            echo "  -> state.db : lien et cible appartiennent a hermes (uid $_hu)"
+        else
+            echo "  -> WARN state.db : la passerelle REFUSERA ce lien — proprietaires lien=${_lu:-?} cible=${_tu:-?}, attendu uid ${_hu:-?}"
+        fi
+    fi
+else
+    echo "  -> state.db : pas de base dans $STATE_VOL_DIR"
+    if [ -L "$STATE_DB_LINK" ]; then
+        echo "  -> WARN state.db : $STATE_DB_LINK est un lien PEND vers $STATE_DB_TARGET — la passerelle REFUSERA de demarrer (ELOOP). Recreer le conteneur avec -v hermes-state:/opt/state (la copie native est intacte dans le volume)."
+    else
+        echo "  -> state.db : siege sans volume natif (comportement d'avant)"
+    fi
+fi
+
 # 9. Verify everything
 echo ""
 echo "=== VERIFICATION ==="
@@ -1075,9 +1295,26 @@ check() {
     esac
 }
 
-# Model — claudish route: must be claude-sonnet-4-6 (anthropic wire via claudish, restored 2026-08-07)
+# Model — claudish route. Nominal: claude-sonnet-4-6 (role name, anthropic wire via claudish,
+# restored 2026-08-07). With HERMES_MAIN_MODEL set (ai-01 seat, 2026-12-15): that exact id.
+# A fallback_providers block is expected ONLY when HERMES_FALLBACK_MODEL is set (opt-in 16/12).
+EXPECT_MODEL="${HERMES_MAIN_MODEL:-claude-sonnet-4-6}"
 MODEL=$(grep '^  default:' "$DATA/config.yaml" | head -1)
-[[ "$MODEL" == *claude-sonnet-4-6* ]] && check "Model" "OK" || check "Model" "got: $MODEL"
+[[ "$MODEL" == *"$EXPECT_MODEL"* ]] && check "Model" "OK" || check "Model" "got: $MODEL (expected $EXPECT_MODEL)"
+if [ -n "${HERMES_MAIN_MODEL:-}" ] && [ -n "${HERMES_FALLBACK_MODEL:-}" ]; then
+    FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
+    [ "$FB_COUNT" = "1" ] && check "Fallback chain (fallback_providers, root level)" "OK" || check "Fallback chain" "count=$FB_COUNT"
+elif [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    FB_COUNT=$(grep -c '^fallback_providers:' "$DATA/config.yaml" || true)
+    [ "$FB_COUNT" = "0" ] && check "Fallback chain (fallback_providers, root level)" "OK (none: HERMES_FALLBACK_MODEL unset)" || check "Fallback chain" "count=$FB_COUNT (expected 0)"
+fi
+# Compression route (ai-01, 2026-12-17, step 2b): aux compression on the claudish route, reasoning off, trigger pinned.
+if [ -n "${HERMES_MAIN_MODEL:-}" ]; then
+    AUXC=$(awk '/^auxiliary:/{f=1} f&&/^  compression:/{g=1} g{print} g&&/reasoning_effort:/{exit}' "$DATA/config.yaml")
+    [[ "$AUXC" == *'custom:claudish'* && "$AUXC" == *'reasoning_effort: "none"'* ]] && check "Aux compression route" "OK (custom:claudish/glm-5.3, reasoning off)" || check "Aux compression route" "unexpected: $(echo "$AUXC" | tr '\n' ' ')"
+    THR=$(grep -c '^  threshold_tokens: 180000' "$DATA/config.yaml" || true)
+    [ "$THR" = "1" ] && check "Compression trigger pin (threshold_tokens)" "OK (180000)" || check "Compression trigger pin" "count=$THR (expected 1)"
+fi
 
 # YAML valid (no duplicate keys)
 DUP_AUX=$(grep -c '^auxiliary:' "$DATA/config.yaml")
@@ -1091,7 +1328,8 @@ else
 fi
 
 # Provider — claudish route (restored 2026-08-07): main provider is anthropic.
-# Auxiliary providers stay on zai (compression, image, browser, web).
+# Auxiliary providers stay on zai (image, browser, web); compression is on custom:claudish
+# on the ai-01 seat only (step 2b, 2026-12-17).
 PROV=$(grep '^  provider:' "$DATA/config.yaml" | head -1)
 [[ "$PROV" == *anthropic* ]] && check "Provider (main=anthropic)" "OK" || check "Provider" "got: $PROV"
 
@@ -1100,9 +1338,11 @@ ANTH_URL=$(grep -c '^ANTHROPIC_BASE_URL=http://192.168.0.50:3000' "$DATA/.env" 2
 [ "$ANTH_URL" = "1" ] && check "ANTHROPIC_BASE_URL (claudish hub po-2025)" "OK" || check "ANTHROPIC_BASE_URL" "missing/wrong (count=$ANTH_URL)"
 
 # Aux GLM traffic must ride the hub ingress with the fleet proxy key (the legacy
-# direct z.ai key was revoked 2026-09-15). Verify presence WITHOUT printing values.
-KEY_LEN=$(grep -o '^CLAUDISH_PROXY_KEY=[0-9a-f]\{64\}$' "$DATA/.env.secrets" 2>/dev/null | head -1 | wc -c)
-[ "$KEY_LEN" -gt 0 ] && check "CLAUDISH_PROXY_KEY provisioned (aux GLM ingress auth)" "OK (value masked)" || check "CLAUDISH_PROXY_KEY" "not provisioned (aux GLM falls back to revoked direct key)"
+# direct z.ai key was revoked 2026-09-15). Since 2026-12-15 the ai-01 seat holds the DEDICATED
+# scoped key hermes-bot in that same variable (51 chars, not 64-hex) — accept any token-shaped
+# value. Verify presence WITHOUT printing values.
+KEY_LEN=$(grep -oE '^CLAUDISH_PROXY_KEY=[A-Za-z0-9_.:-]{32,}$' "$DATA/.env.secrets" 2>/dev/null | head -1 | wc -c)
+[ "$KEY_LEN" -gt 0 ] && check "CLAUDISH_PROXY_KEY provisioned (hub ingress auth)" "OK (value masked)" || check "CLAUDISH_PROXY_KEY" "not provisioned (aux GLM falls back to revoked direct key)"
 # Exactly ONE GLM pair, on the hub ingress. A second definition of either var
 # (broken heredoc, stray append) wins under dotenv last-definition-wins and
 # silently re-points aux at the revoked endpoint — count BOTH vars, not just

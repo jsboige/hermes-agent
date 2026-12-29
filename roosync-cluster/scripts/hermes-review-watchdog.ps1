@@ -344,6 +344,39 @@ function Get-RestMarkedReview {
     return $r.Latest
 }
 
+function Get-RestMarkedReviewFromEvents {
+    # SIXTH blindness (measured 2026-12-11 06:07Z): the report-scan cross-check
+    # only looks at PRs NAMED by the bot's own reports of the last 3 h. When those
+    # reports are aborts (THREAD-FAIL, 429, interrupted) it has NO candidate and
+    # falls back to a stale state, so the organ read "no review in 67.9h" while a
+    # marked review had landed 11 h earlier (2026-12-10 19:11:29Z on CoursIA
+    # #31465). The account's OWN event stream is independent of the reports:
+    # GET /users/<login>/events/public lists the bot's public review events with
+    # payload.review.submitted_at (the authoritative timestamp — the event's own
+    # `created_at` is a RE-STAMP, see the 04/12 measurement). One call, no PR
+    # sampling, no report dependency: this is the floor that cannot go blind.
+    # Body classification reuses Test-HermesBody, so a NanoClaw body is excluded.
+    $r = @{ Latest = $null; Scanned = 0; ByRepo = @{} }
+    $events = Invoke-Gh "users/$BotLogin/events/public?per_page=100"
+    if ($null -eq $events) { return $r }
+    foreach ($ev in @($events)) {
+        if ($ev.type -ne 'PullRequestReviewEvent') { continue }
+        $rv = $ev.payload.review
+        if ($null -eq $rv) { continue }
+        if ($rv.user.login -ne $BotLogin) { continue }
+        if (-not (Test-HermesBody $rv.body)) { continue }
+        $t = ConvertTo-UtcDateTime $rv.submitted_at
+        if ($null -eq $t) { continue }
+        $r.Scanned++
+        $repoName = [string]$ev.repo.name
+        if ($repoName -and (-not $r.ByRepo.ContainsKey($repoName) -or $t -gt $r.ByRepo[$repoName])) {
+            $r.ByRepo[$repoName] = $t
+        }
+        if ($null -eq $r.Latest -or $t -gt $r.Latest) { $r.Latest = $t }
+    }
+    return $r
+}
+
 # --- setup ---
 
 $ghToken = Get-EnvValue "GH_TOKEN"
@@ -416,6 +449,12 @@ foreach ($n in $data.user.contributionsCollection.pullRequestReviewContributions
 }
 
 $restByRepo = $null
+# Events-stream floor, read BEFORE the per-repo summary so the summary prints it.
+# The report scan below is per-PR and can carry an ancient review (CoursIA read
+# 4601.7h on 2026-12-11 06:07Z); the account's events give every repo's newest
+# marked review in one call. When the REST scan holds something OLDER for a repo,
+# the events value wins.
+$evtByRepo = Get-RestMarkedReviewFromEvents
 foreach ($repo in $TargetRepos) {
     # Open-PR count only: is there anything to review at all? One page, so 100 means 100+.
     $pulls = Invoke-Gh "repos/$repo/pulls?state=open&per_page=100"
@@ -423,6 +462,7 @@ foreach ($repo in $TargetRepos) {
     $openCount = @($pulls).Count
     $totalOpenPrs += $openCount
     $viaRest = $false
+    $viaEvents = $false
     # A repo PRESENT in the view is not a fresh measurement either: on 02/11 the
     # view's head had frozen at 18:19:58Z, so roo-extensions and mcp-servers printed
     # "8.4h" — the head's age, not a reading taken now, and an UPPER bound on the
@@ -438,12 +478,18 @@ foreach ($repo in $TargetRepos) {
         $repoLatest[$repo] = $restByRepo.ByRepo[$repo]
         $viaRest = $true
     }
+    if ($evtByRepo.ByRepo.ContainsKey($repo) -and
+        (-not $repoLatest.ContainsKey($repo) -or $evtByRepo.ByRepo[$repo] -gt $repoLatest[$repo])) {
+        $repoLatest[$repo] = $evtByRepo.ByRepo[$repo]
+        $viaRest = $false
+        $viaEvents = $true
+    }
     # "none" means none among the bot's $MaxReviews latest reviews AND none in the
     # REST report scan, not "never". Every age names the instrument that produced it:
     # a bare "8.4h" read as a measurement taken now when it was only the age of the
     # view's frozen head (02/11). "h(view)" is an UPPER bound on freshness.
     $age = if ($repoLatest.ContainsKey($repo)) {
-        (($now - $repoLatest[$repo]).TotalHours).ToString("F1", $Invariant) + $(if ($viaRest) { "h(REST)" } else { "h(view)" })
+        (($now - $repoLatest[$repo]).TotalHours).ToString("F1", $Invariant) + $(if ($viaEvents) { "h(events)" } elseif ($viaRest) { "h(REST)" } else { "h(view)" })
     } else { "none" }
     $repoSummary += "$repo(open=$(if ($openCount -ge 100) { '100+' } else { $openCount }),lastMarkedReview=$age)"
 }
@@ -485,6 +531,20 @@ if ($wouldAlert) {
         if ($prevSeen -and (($null -eq $latestReview) -or ($prevSeen -gt $latestReview))) {
             $restLatest = $prevSeen
             Write-Log "REST cross-check had no candidates (newest report an abort?) — falling back to LastReviewSeen $($prevSeen.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant)) from a previous tick." "WARN"
+        }
+    }
+    # 2026-12-11 06:07Z: the report-scan fallback above can be stale BY HOURS when
+    # every recent report is an abort — the organ then reads "67.9h" while a review
+    # landed 11 h earlier. The account's own event stream does not depend on the
+    # reports: if it carries a fresher marked review, that is the truth.
+    $evt = $evtByRepo
+    if ($evt.Latest -and (($null -eq $latestReview) -or ($evt.Latest -gt $latestReview))) {
+        Write-Log "Events-stream cross-check found a marked review at $($evt.Latest.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant)) ($($evt.Scanned) marked review(s) in the account's public events) — fresher than the view/report scan." "WARN"
+        $latestReview = $evt.Latest
+        $hoursSince = ($now - $latestReview).TotalHours
+        if ($hoursSince -lt $AlertThresholdHours) {
+            Write-Log "Events-stream cross-check STALE-VIEW downgrade — marked review at $($latestReview.ToString('yyyy-MM-ddTHH:mm:ssZ', $Invariant)); would-be ALERT downgraded to OK." "WARN"
+            $wouldAlert = $false
         }
     }
     if ($restLatest -and (($null -eq $latestReview) -or ($restLatest -gt $latestReview))) {

@@ -22,6 +22,7 @@ DMs `[nb-preaudit]` (roosync_messages action inbox, TOUJOURS `as: "myia-ai-01:he
 
 ## ÉTAPE 1 — choix
 Premier non-audité de l'ordre : (1) porteurs #17066, (2) séries denses (SymbolicAI/SemanticWeb, SymbolicAI/Lean, ML/DataScienceWithAgents), (3) reste ; finir une série commencée. SKIP si une PR ouverte le touche (`gh pr list -R jsboige/CoursIA --state open --json number,files`) → skip-pr, listé dans le [DONE].
+**MODE DELTA (Q75, acté 04/11 16:53Z, couverture Hermes complète 859/862 + 3 skip-pr)** : si AUCUN non-audité dans la partition, n'auditer QUE (1) les carnets dont le blob sha au head ≠ sha du ledger, (2) les nouveaux de la population re-dérivée, (3) les skip-pr dont la PR est mergée (cible du cycle = blob ≠ sha). Même ordre de priorité que ci-dessus. Delta 0 → [DONE] une ligne « delta 0, pop N, drift 0 », aucune lecture complète. Un feu tué par 429 n'est JAMAIS re-tiré manuellement — il attend le feu suivant.
 
 ## ÉTAPE 2 — lecture
 `gh api repos/jsboige/CoursIA/contents/<path>` → base64 -d vers /tmp ; sha == blob de l'arbre. `python3 /opt/data/scripts/nb_view.py <nb>`, puis TOUTES les cellules. Posture d'apprenant : survoler les en-têtes des notebooks 1..N-1 de la série. Rejouer chaque claim chiffré contre la sortie committée (python3 si possible).

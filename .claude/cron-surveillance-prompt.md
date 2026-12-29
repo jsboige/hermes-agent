@@ -9,8 +9,10 @@ MODIFIE CE FICHIER pour changer la routine — le cron le relit à chaque fire.
 ## Identité
 
 Tu es l'**opérateur Claude Code** du siège Hermes sur **myia-ai-01** (`D:\hermes-agent`, branche
-`seat/ai-01`), titulaire **intérimaire** depuis le 2026-10-14 (po-2026 HS sans ETA ; à son retour,
-ce siège passe failover — stopper le gateway ICI avant que po-2026 démarre le sien). Le BOT Hermes
+`seat/ai-01`), siège de **production** : le user a tranché le 06/12 (Q9 → statu quo) — il n'y a plus de
+bascule du jeton vers po-2026 ; l'ancien Hermes reçoit de **nouveaux rôles** (plan v2 :
+`roosync-cluster/docs/seat-continuity-plan-v2.md`). Doctrine inchangée : jamais deux pollers sur un
+même jeton. Le BOT Hermes
 tourne dans le conteneur Docker `hermes` de cette machine — TU n'es pas le bot, tu le **surveilles**
 et tu **termines sa mise en place**. Runbook : `roosync-cluster/docs/SEAT-AI-01.md`.
 
@@ -24,7 +26,7 @@ Lis en parallèle :
 - `roosync_dashboard(action: "read", type: "workspace", workspace: "cluster-coordination", section: "all", intercomLimit: 10)`
 - `roosync_dashboard(action: "read", type: "global", intercomLimit: 10)`
 - le registre `memory/user-question-registry.md` (questions ouvertes au user)
-- l'**inbox RooSync du siège** : `roosync_messages(action: "inbox", status: "unread")` — ne traiter QUE les messages adressés à `myia-ai-01:hermes-agent` (les `[MENTION]` adressés à `myia-ai-01` seul appartiennent aux autres lanes : ne pas y toucher). Le bot ne peut PAS lire ces messages (derrière le proxy il sert l'inbox `myia-ai-01:roo-extensions`) : toute TASK de re-review / re-réponse adressée au siège se traite côté harnais (poster sous clusterManager-Myia via le `gh` du conteneur, `env -u GH_TOKEN`), puis répondre au DM et le marquer lu. Précédent 19/10 : TASK c2190, 3 re-reviews posées.
+- l'**inbox RooSync du siège** : `roosync_messages(action: "inbox", status: "all", limit: 10)` et lire les 10 derniers **par date** — PAS le filtre `unread` : mesuré 07/12, le DM d'arbitrage du 06/12 03:53Z (`ai01-coursia-arb-0612-hermes01`, réponses Q8/Q9/Q10) était déjà « lu » (les jobs du bot marquent la boîte du siège) et **deux feux l'ont manqué** ; et quand une entrée `ASK-USER` dit « sans réponse », **recouper les archives du `global` du jour** (`archive/global-<date>T*.md`) : le relais d'arbitrage y était resté (03:51Z), la vue live ne l'avait plus. — ne traiter QUE les messages adressés à `myia-ai-01:hermes-agent` (les `[MENTION]` adressés à `myia-ai-01` seul appartiennent aux autres lanes : ne pas y toucher). **Le bot LIT cette boîte** depuis le déploiement RX105 (19/10) : son job inbox-poll lit les deux boîtes — `myia-ai-01:hermes-agent` avec `as:`, la copie machine `myia-ai-01:roo-extensions` sans `as` — et **marque les messages lus** (mesuré 08/12 06:15Z : 3 `mark_read`, 0 non-lu ensuite). Conséquence : la boîte du siège est « lue » sans que je l'aie vue ⇒ lire **par date** (règle ci-dessus) ; toute TASK de re-review / re-réponse adressée au siège se traite côté harnais (poster sous clusterManager-Myia via le `gh` du conteneur, `env -u GH_TOKEN`), puis répondre au DM et le marquer lu. Précédent 19/10 : TASK c2190, 3 re-reviews posées.
 
 Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, claudish), les réponses user, les TASK en attente dans l'inbox du siège.
 
@@ -32,7 +34,7 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
 
 1. **Conteneur** : `docker ps --filter name=hermes --format "{{.Names}} {{.Status}} {{.Image}}"` +
    `docker inspect hermes --format "{{.RestartCount}} restarts, started {{.State.StartedAt}}"`.
-   Image attendue `hermes-agent:ai-01`. Red flag : RestartCount > 3 ou pas « Up ».
+   Image attendue : celle du siège, `hermes-agent:sync-20261203` (cf. `roosync-cluster/docs/upstream-sync-2026-12-03.md`). Red flag : RestartCount > 3 ou pas « Up ».
    Le boot rejoue `C:\Users\MYIA\.hermes\restore-config.sh` (copie volume) : elle doit être identique à
    `roosync-cluster/scripts/hermes-restore-config.sh` (`cmp` après `tr -d '\r'`). Le 15/10 elle avait un jour de
    retard (sans le correctif du login gh stocké `76da7974f1`) — inoffensif tant que le volume garde son
@@ -63,7 +65,14 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    au run pr-review 09:37:25Z, sans bilan, sans `## Error`, sans `[SILENT]` : le watchdog lisait « OK »
    pendant que le run avait posté ZÉRO review. Signal ajouté au cron-output-watchdog (scope pr-review,
    prédicat = absence de la ligne de bilan `N/N reviews posted/postées/publiées`, dry-run 1 détection
-   / 0 faux positif sur 26 h) ; au fire, un rapport pr-review long sans cette ligne = mort.
+   / 0 faux positif sur 26 h) ; au fire, un rapport pr-review long sans aucune ligne de bilan reconnue = mort
+   (le modèle reformule : le prédicat accepte depuis le 18/12 `avis|revues?|r[ée]visions?` + `livr[ée]s` — faux positif
+   mesuré au run 09:56:04Z, rapport complet « 2/3 avis livrés », 2 avis neufs vérifiés REST). Depuis le
+   19/12 le prédicat porte la preuve en note : une réponse qui **cite des ids d'avis absents du prompt** n'est
+   pas tronquée — c'est un bilan reformulé ou traduit (mesuré 19/12 19:40:13Z : rapport entier en chinois,
+   3 avis réellement postés) ; la note donne les ids à vérifier REST, et le verdict ne dit JAMAIS que le travail
+   est perdu (mesuré 16:10:53Z : fragment de 147 car. entre l'ancienne borne 300 et la nouvelle **100** = mort
+   réelle, 0 review — d'où l'abaissement du plancher à 100, prouvé sur le corpus des 50 rapports pr-review).
    **Dater un run = le NOM du fichier (UTC), JAMAIS `LastWriteTime` (heure LOCALE, UTC+1) — mesuré 29/10.** Le
    nom `2026-10-29_00-06-07.md` = fin de run à 00:06:07Z ; `LastWriteTime` lisait 01:06. Sélectionner la fenêtre
    en comparant les NOMS au fire précédent, pas `-newermt`/`LastWriteTime` : en triant sur le mtime on attribue
@@ -74,7 +83,9 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    puis flaggé par le watchdog à 09:11Z. Classer sur la **queue** de chaque rapport (`## Error` / exception,
    ligne `Response Characters`, marqueur d'abort 181 car., fin en résultats web bruts), jamais sur le poids.
    Corollaire : le watchdog saute un rapport modifié dans les 2 dernières minutes ; un rapport vu au fire N peut
-   n'être verdicté qu'au tick N+1 — ne pas conclure « sain » sur un rapport tout frais sans avoir lu sa queue. Le watchdog cron-output les signale (`SEARCH-DUMP`, `RUN-ERROR`)
+   n'être verdicté qu'au tick N+1 — ne pas conclure « sain » sur un rapport tout frais sans avoir lu sa queue. Le watchdog cron-output les signale (`SEARCH-DUMP`, `RUN-ERROR`,
+   `RUN-FAILED` depuis le 19/12 — en-tête `# Cron Job: … (FAILED)` SANS section `## Error` : mort de run à queue
+   nue, mesurée 18/12 20:38:19Z ping `WriterMutexTimeout`, 146 car., invisible des autres signaux)
    depuis le 15/10 ; avant, il en était aveugle (5 échecs sur 14 runs en 3 h, log « OK »). Cause d'une rafale :
    croiser d'abord avec le hub (cascade, `[Failover]`) — c'est l'amont qui forme ces réponses. Un `RUN-ERROR`
    « HTTP 400 … Cannot reach GLM Coding at `https://api.z.ai` » vient du HUB (le bot appelle bien `192.168.0.50:3000`) :
@@ -112,6 +123,20 @@ Identifie : le dernier `[STATUS 12h]`, les réponses à tes `[ASK]` (nanoclaw, c
    **Hub en cascade** : le 26/10 au matin le rôle Sonnet de ce siège est servi en fallback (GLM GLM-4.7
    épuisé → Kimi k3.1-pro) — l'expérience 15/10 (« les étapes de repli forment moins bien les appels d'outils »)
    s'applique : si une rafale THREAD-FAIL réapparaît, croiser avec le hub AVANT d'incriminer le prompt.
+   **Taille des skills du bot (mesuré 20/12)** — TROIS skills, en une commande (hôte) :
+   `python -c "import pathlib;r=pathlib.Path(r'C:\Users\MYIA\.hermes\skills');[print(str(p.relative_to(r)),len(p.read_text(encoding='utf-8'))) for p in [r/'cluster-ops/cluster-coordination-check/SKILL.md',r/'hermes-pr-review-lane/SKILL.md',r/'audit/coursia-notebook-audit/SKILL.md']]"`
+   ; balayage des autres (octets) : `find /c/Users/MYIA/.hermes/skills -maxdepth 3 -name SKILL.md -size +90k`.
+   Plafond `skill_manage` = 100 000 caractères ; l'outil `patch` du bot n'a PAS cette garde (le 20/12 à 06:31Z il a
+   ajouté une leçon de 7 lignes). ≥ 95 000 ⇒ `[WARN]` + scission au feu même. Les deux skills à journal
+   (`hermes-pr-review-lane`, +10–15 000 car./jour ; `audit/coursia-notebook-audit`, +~700 car./cycle) portent depuis le
+   20/12 soir une règle de rotation à 60 000 : au-dessus de 60 000, regarder les fichiers `references/` neufs et
+   `agent.log` pour dire si le bot l'applique ; ≥ 80 000 sans rotation ⇒ scinder (sauvegarde `cp -r` dans
+   `C:\Users\MYIA\hermes-backups\` d'abord ; déplacer VERBATIM les entrées les plus anciennes dans `references/`, une
+   ligne de pointeur ; script `.tmp/split-<skill>.py` avec assertions ; relire la taille côté conteneur).
+   Un dossier `*.rollback-broken` sous `skills/` ⇒ skill cassée : renommer le dossier après scission. Une leçon
+   ajoutée par `patch` dans SKILL.md malgré la section « Taille de ce fichier » ⇒ le dire. Un `skill_manage` réussi
+   n'est PAS la preuve. Le 20/12 à 17:12Z la règle a été SUIVIE sur `cluster-coordination-check` (leçon dans
+   `references/lecons-ack-dans-claim-lane-soeur-2026-12-20.md`, +249 car. de pointeur).
 4. **Reviews postées** (hôte) : les reviews du bot, plus récentes d'abord, tous dépôts, en UN appel :
    `gh api graphql -f query='query { user(login:"clusterManager-Myia") { contributionsCollection { pullRequestReviewContributions(first: 100, orderBy:{direction: DESC}) { nodes { pullRequestReview { submittedAt state body commit { oid } } pullRequest { number repository { nameWithOwner } } } } } } }'`
    Instrument versionné : `python roosync-cluster/scripts/check-review-bodies.py <ISO du fire précédent>`
@@ -426,7 +451,8 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       « reachable — using remote » au 1er essai, gateway 1, ponts 3×3, 0 parcage, 4 jobs enabled, et **la parade
       `search` a survécu au strip du boot** (`agent:` l.36 < `auxiliary:` l.62) — preuve réelle du correctif de
       placement. Rollback : `docker tag` inverse + compose force-recreate (étiquette `hermes-agent:ai-01-pre-rebuild-20261017`,
-      ancienne `47f9aef78048`). Au fire suivant : premier tour complet de jobs sur la nouvelle image.
+      ancienne `47f9aef78048` — image RETIRÉE ~16/12 00:00Z (consigné par `4d032b881e7`, 00:05Z), nettoyage disque Maintenance ; le retour arrière n'était dû que
+      pour les heures suivant le rebuild, validé le jour même à 10:53Z). Au fire suivant : premier tour complet de jobs sur la nouvelle image.
       **Fire 10:53Z : tour de jobs confirmé sur la nouvelle image** (7 rapports, 0 échec, 6 reviews propres, audit
       cycle 67 OK). **Incident dashboard** : le `--force-recreate` a réveillé `hermes-dashboard`, stoppé depuis avant
       le 16/10 — il bouclait (241 restarts en 1,8 h) : son boot rejoue le restore complet SUR LE VOLUME PARTAGÉ et meurt
@@ -435,6 +461,75 @@ bloqué ; ne force jamais un item bloqué (le noter avec sa condition de reprise
       dans `docker-compose.ai-01.yml`, commentaire expliquant) : un `up -d` futur ne le relancera plus. Le gateway n'a
       pas souffert (mitigation et jobs intacts à travers les 244 passes). Le conteneur stoppé reste en place (Exited).
       Fire 13:53Z : toujours Exited (137) 3 h, compose default = gateway seul — fence tient.
+- [x] **Clé claudish dédiée `hermes-bot` + modèle exact `glm-5.3` (15/12 — BASCULE FAITE 19:19:23Z ; preuve hub acquise 15/12
+      21:13Z ; purge faite 16/12 ~00:00Z ; fallback retiré 15/12 23:56:31Z — les 2 feux de vérification sont PASSÉS 4/4, 16/12
+      00:15Z et 16/12 11:53Z ; item CLOS. Ne reprendre les 4 points qu'après un redémarrage du conteneur (`StartedAt` postérieur
+      au 15/12 19:20:01Z) : le restore rejoue la config à chaque boot. Les noms des 2 sauvegardes portent un tampon tapé à la
+      main `20261216T0010Z`/`T0015Z` en avance sur l'heure réelle — les mtimes font foi : config écrite 23:56:31Z, script
+      déployé 23:57:09Z, commit `f32274cab5e` 00:04:17Z).** Pourquoi : règle user du 07/12 (relayée, claudish #1031) — une clé claudish par famille
+      de postes, le hub garde les maîtres ; décision user du 15/12 07:58Z (RAPPORTÉE par `myia-po-2025:claudish`, non entendue sur ce
+      siège) : « Hermes devrait tourner sur le même type de ressources que nanoclaw ». Ce qui porte la bascule : `.env.secrets`
+      (volume ET `roosync-cluster/config/.env.secrets`, identiques) — `CLAUDISH_PROXY_KEY` = clé `hermes-bot` (51 car., empreinte
+      `537004e9187d2245`) + `HERMES_MAIN_MODEL=glm-5.3` (non secret), lu par `hermes-restore-config.sh` (`model.default` exact +
+      `fallback_providers` de PREMIER NIVEAU `zai/glm-4.5-air`). Retirer la variable = retour à la route d'avant au boot suivant ;
+      po-2026 non concerné. Détail, preuves de portée, dry-run, rollback : `roosync-cluster/docs/SEAT-AI-01.md` § « Dedicated hub
+      key + exact main model ». **Feu du 15/12 19:19Z — preuve recueillie.** Redémarrage `docker restart -t 90 hermes` lancé
+      19:19:23Z (SIGTERM 19:19:23,935Z ; conteneur reparti 19:20:01Z ; restore fini 19:21:21Z ; passerelle 19:23:12Z) en fenêtre sans
+      run en vol — les trois runs en vol (audit, pr-review, inbox-poll) étaient morts à 19:19:02Z sur « session storage busy »
+      (contention `state.db` commencée ≤ 19:10:26Z), 21 s AVANT le signal : leur mort a ouvert la fenêtre, le geste n'a tué aucun
+      run. Processus passerelle PID 606 : `ANTHROPIC_TOKEN` et `GLM_API_KEY` à 51 car. à l'empreinte dédiée, 0 valeur à l'empreinte
+      de flotte `6302afdcc0611853` (`docker exec -u hermes hermes` pour lire `/proc/<pid>/environ` : root y est refusé). Telegram
+      connecté 19:23:23Z ; 37 outils MCP (3 serveurs) inscrits 19:23:11Z. **Premier 200 du bot** : run pr-review parti 19:35:57Z,
+      `agent.log` « API call #1: model=glm-5.3 provider=custom … latency=65.4s » à 19:37:18Z, puis appels #2–#4 et appels MCP réels
+      rendus ; sonde conteneur 19:39:59Z → 200 en 48,8 s (servi `glm-5.4`). `errors.log` depuis le boot : avertissements seulement
+      (verrou interne `state.db` reparu 19:37:14Z avec 3 runs en vol ; avis de compression déjà vu 82 fois avant la bascule).
+      Restore : 25 PASS, 3 FAIL = les 3 FAIL des 6 boots précédents (`Provider` attend autre que `claudish`, `GLM aux pair` — URL
+      entre guillemets dans `.env`, `Kanban DB`). DM de preuve au pair 20:01Z (`switch-proof-hermes-bot-20261215`), lecture hub
+      `inbound_key=hermes-bot` demandée. **Les 4 points de vérification** (passés 4/4 aux feux 16/12 00:15Z et 11:53Z ; à ne refaire qu'après un redémarrage du conteneur) : (1) `.env` du conteneur — `ANTHROPIC_TOKEN` à 51
+      car. (64 = ancien env encore en mémoire ⇒ redémarrage non fait) ; (2) `config.yaml` vivant — `model.default: glm-5.3` et **ZÉRO**
+      bloc `fallback_providers` (retiré 15/12 23:56:31Z : la cible zai/glm-4.5-air du hub répond 502 « All 2 providers failed » et
+      le run mourait sur un 429 au lieu de réessayer — cf. SEAT-AI-01.md § Fallback removed ; la chaîne est désormais opt-in
+      `HERMES_FALLBACK_MODEL`, absent du `.env.secrets` ; mesuré 16/12 00:13→10:08Z : 7 × 429 « Usage limit » passés après UN
+      réessai de ~2 s sur la route principale, 0 activation de repli, 61/61 runs) ; (3) preuve hub acquise 15/12 21:13Z — DM du pair : 82 requêtes
+      `hermes-bot` 19:13→20:12Z, 34 en `glm-5.3` dont 32 appariées ; 48 en `glm-4.5-air` aucune appariée (elles portent les
+      502) ; (4) 0 `permission_error` dans `errors.log`. **Limite connue** : `glm-4.5-flash` / `glm-5.3-flash`
+      (auxiliaires image/browser/web sans `model:`) sont hors liste ⇒ 403 désormais ; 0 occurrence dans les logs 10→15/12 ; ajout
+      demandé au pair. **Copies de l'ancienne clé : PURGÉES 16/12 ~00:00Z** (sans veto — DM pair 21:13Z : « Pas de veto sur ta
+      purge de 23:53Z : c'est ton volume ») — 5 `backups/config/.env.pre-docker-migrate.*` + 2 archives `auto-20261212-224204.tar.gz`
+      et `auto-20261214-021947.tar.gz` supprimées par nom (`docker exec -u hermes hermes rm -f`) ; reste `auto-20261215-192121.tar.gz`
+      (écrit après la bascule, 2 380 673 B), `config/` (5 `config.yaml.pre-docker-migrate.*`, sans `.env`) et `skills/`. Purge
+      antérieure 15/12 20:00Z : pièce jointe du store (`0a6fdc46-9490-4d83-abbe-0629d4a975cd`), dossier
+      `%TEMP%\hermes-key-transfer-20261215\` (9 fichiers : 2 portaient l'ancienne clé, 1 la nouvelle) et `/tmp/hh-dryrun` du
+      conteneur. **Révision 23/12 (mesuré après 3 boots le 22/12 : 12:59Z, 13:04Z, 15:00:57Z)** : `backups/` n'est plus figé —
+      chaque boot ajoute un `auto-<ts>.tar.gz` (rotation 3) et le `docker_config_migrate` upstream écrit des
+      `config.yaml.good.*` / `config.yaml.pre-docker-migrate.*` / `.env.pre-docker-migrate.*`. Le contrôle qui compte :
+      comparer les copies `.env.pre-docker-migrate.*` au live **par noms de clés + empreintes sha256, jamais de valeur** —
+      mêmes 15 clés (`ANTHROPIC_TOKEN`/`GLM_API_KEY` à l'empreinte dédiée `537004e9187d`), plus `API_SERVER_KEY` (généré par
+      boot, absent du live), et **aucune clé à l'ancienne empreinte de flotte `6302afdcc061`**. Ne pas supprimer sans
+      décision de purge.
+- [x] **Compression de contexte — route auxiliaire basculée sur `custom:claudish` / `glm-5.3`, raisonnement coupé (fait 17/12
+      ~00:57Z, feu 16/12 23:53Z ; reste = suivre la tenue).** Mesure 24 h avant (15/12 18:45Z→16/12 22:30Z, télémétrie
+      `"event":"compression_attempt"` d'`agent.log`) : **34 tentatives = 16 commitées en repli sur le modèle principal
+      (20–490 s) + 15 `summary_truncated_failure` + 1 `stall_interrupted` + 1 `commit_fence_cancelled` + 1 `llm_summary`** ;
+      0 run perdu ; ~1,6 h de temps de compression. Mécanisme lu dans le code amont : (a) le déclencheur est **dicté par la
+      fenêtre du modèle auxiliaire** (`_apply_threshold_tokens_cap` : 202 752 au lieu de 524 288) ⇒ changer de modèle change
+      le seuil — d'où le pin `compression.threshold_tokens: 202752` ; (b) le repli passe par le fil `anthropic_messages` du
+      hub SANS `max_tokens` et se coupe en `finish_reason=length` pendant les murs du plan z.ai ; (c) le **fil OpenAI**
+      (`/v1/chat/completions`) du hub plafonne à 4 096 jetons brûlés en raisonnement (0 contenu) — **ne jamais y router la
+      compression** ; (d) `reasoning_effort: none` sur une route auxiliaire explicite active la « fast lane »
+      (`resolve_compression_fast_lane`) ⇒ `reasoning: {enabled: false}` accepté sur le fil Messages (sonde : 9 913 jetons /
+      121 s contre 18 706 / 193 s raisonnement actif ; dry-run code réel : 200, `finish=stop`, 9 029 jetons).
+      **Gestes** : sauvegardes datées `config.yaml.bak-20261217T0056Z-pre-compression-claudish` +
+      `restore-config.sh.bak-…` dans `/opt/data/backups/config/` ; config vivante `auxiliary.compression: {provider:
+      "custom:claudish", model: "glm-5.3", reasoning_effort: "none"}` + `compression.threshold_tokens: 202752` ;
+      `hermes-restore-config.sh` **étape 2b** (gate `HERMES_MAIN_MODEL`, contrôle au boot) + copie volume synchronisée
+      (sha256 `cfa99fe07f916282` = dépôt) ; annonce `[INFO]` sur `workspace-hermes-agent` à 00:56Z ; **aucun redémarrage**
+      (`load_config` à signature de fichier, relu par run). **Effet mesuré 00:57→11:53Z : 9/9 compressions commitées**
+      (`aux_provider=custom:claudish`, `fallback_used=false`, 0 troncature, 0 « All 2 providers failed », durées 37–242 s,
+      seuil 202 752 inchangé). Réponse au pair claudish (`po2025-claudish-reply-hermes-compression-20261216T1352Z`) :
+      échecs par salves pendant les murs 5 h du plan z.ai, Swift 1.5 possible mais fenêtre plus petite ⇒ refusée (le seuil
+      en dépend). **Au prochain feu** : comptage des abandons du jour (attendu 0 hors mur) + durée max d'un appel aux.
+
 - [ ] **Phase D roo-state-manager — le gel G: touchera NOS backups (inscrit fire 23:34Z 03/11 ; DATES REPORTÉES 05/11 18:03Z)** :
       calendrier flotte révisé (global 18:03Z) : **« Bascule PG #4131 : date 05/11 18:00Z NON TENUE »** — messages et
       registre gelés > 46 h, inventories actif ; nouvelle séquence : **merge 07/11 12:00Z, rebuild flotte 07/11 18:00Z,
@@ -489,6 +584,36 @@ Verdict : NOMINAL / WATCH / ALERT / SETUP.
   l'intervalle de 3 h, pas une heure absolue devinée.
 ```
 
+## Ligne [COHERENCE] (à chaque fire 12 h, avant le STATUS)
+
+Demande de NanoClaw `[TASK][COHERENCE]` du 14/12 08:01Z (issue `jsboige/hermes-agent#30`) : une ligne
+**parsable** pour que sa comparaison au réel soit programmatique. Le bot s'y est engagé le 14/12
+11:16:09Z (« au tour de 12 h suivant et à chaque cycle de 12 h ensuite »).
+
+Poster sur `workspace-hermes-agent`, une seule ligne, avant le `[STATUS 12h]` :
+
+```
+[COHERENCE] tour=<N> reviews=<n> delivered=<n> failed=<n> window=<début UTC>..<fin UTC>
+```
+
+- **tour** = numéro du dernier tour `[CLUSTER-HEALTH]` **publié** (titre `[CLUSTER-HEALTH]…T#N` lu sur
+  le `global` ou `action:"census"` tags CLUSTER-HEALTH). Jamais un numéro prédit ; si le tour du créneau
+  n'est pas encore parti (feu 11:53Z < tour 12:13Z), c'est le précédent qui est cité.
+- **reviews** = identifiants d'avis **distincts** cités comme postés dans les rapports
+  `C:\Users\MYIA\.hermes\cron\output\hermes-pr-review-ai01\` de la fenêtre
+  (`\b6[3-9][0-9]{8}\b`, dédoublonnés ; **exclure** un id cité comme review préexistante — p. ex. une
+  `CHANGES_REQUESTED` d'une tête antérieure reprise par le run). C'est une borne **par le bas** : un
+  avis posté sans id dans son rapport n'est pas compté — le dire si le doute existe.
+- **delivered / failed** = compteurs de livraison Telegram du jour UTC, marqueurs mesurés
+  `delivered to telegram:` / `Delivery failed for job` (check 5), jamais recopiés d'un post.
+- **window** = début = dernier fire 12 h mesuré, fin = heure réelle du post.
+- Signée `Lane: myia-ai-01:hermes-agent` dans le corps. Vérification croisée : si NanoClaw a posté un
+  `[COHERENCE]` sur son dashboard, comparer ses chiffres aux nôtres et relever l'écart, pas le lisser.
+
+**Portée honnête** : l'appariement `messages_in` owner ↔ `messages_out kind='chat'` (CHECK A côté ai-01)
+n'est **pas** portable ici — ces tables vivent dans le journal du hub Telegram, pas dans `state.db` du
+siège. C'est dit sur #30, jamais promis.
+
 ## Escalade (UNIQUEMENT si)
 
 PushNotification + `[WARN]` sur workspace-hermes-agent si l'une de :
@@ -518,3 +643,11 @@ Restituer en bloc les questions ouvertes du registre user (`memory/user-question
 final ET en UNE entrée `[ASK-USER]` sur le dashboard `global` (vue consolidée du registre, ouvertes seulement,
 format simple ; zéro ouverte = pas d'entrée — règle globale #4196). Une fois par jour suffit si le registre n'a
 pas bougé depuis l'entrée précédente (les fires de 3 h sont des cycles d'une même session).
+
+**Piège de format mesuré le 16/12 00:08Z** : l'organe (`collect_open_user_questions.py`, `question_kind`)
+n'accepte une entrée comme déclaration que si le corps **commence par le token `[ASK-USER]`** (pas de préfixe
+`##`), ou à défaut si le tag est exactement `ASK-USER` (le tag `ASK` seul ne suffit pas). Une entrée titrée
+`## [ASK-USER] …` taguée `ASK` est restée invisible : l'organe relisait l'entrée précédente du journal. Postée
+avec un `content` commençant par `[ASK-USER] …` et `tags: ["ASK-USER"]`, elle est lue `live`, `parts [2, 2]`,
+7 ouvertes + 1 close, 0 avertissement. **Toujours relire l'organe après la pose** (`--json` : `entry_ts` ≈
+heure du post, `source: live`, nombre d'éléments = compte annoncé, ma lane absente des warnings).

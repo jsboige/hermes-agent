@@ -119,6 +119,66 @@ paths in upstream code, and upstream moves paths.
 
 ---
 
+## 5a. `scripts/check_no_tmp_literals.py` — fork `_BASELINE` block (2026-12-22, PR #29)
+
+Upstream ships the whole-tree literal `/tmp` gate with a one-file baseline
+(`website/docs/getting-started/nix-setup.md`). On a clean `git archive` of `main`
+(`16e747a898`, 17 863 files) the script itself exits **1 with 43 flagged lines**
+(44 hits on `--all`, including that one upstream baseline entry). **29 of the 43
+are in files this fork owns or edits**, not upstream: `hermes-restore-config.sh`
+23, `CLAUDE.md` 4, `hermes-lifecycle-test.sh` 2. Only 14 belong to the synced
+upstream snapshot. The earlier "40 upstream, 3 in `roosync-cluster/`" figure was
+wrong.
+
+**Fork drift:** an exact-count `_BASELINE` entry per file, added as a separate
+block between the upstream entry and the closing brace (`# --- jsboige/hermes-agent
+fork (2026-12-22, PR #29) ---`). No `no-tmp: ok` marker on those 43 lines: the
+restore script writes part of its config through heredocs, where an inline
+marker would end up in the generated file, and the upstream lines are not ours
+to vouch for. The gate still covers the whole tree — a new literal, or one more
+in a listed file, fails; `--strict-baseline` fails on an overstated count too.
+
+**Re-apply at each upstream sync:** re-scan on a clean export (see below) and
+prune every entry reported stale, or add counts upstream has introduced. Keep
+the entry as long as the line exists. `--print-baseline` prints the current
+counts for that refresh.
+
+**`seat/ai-01` extra entries (PR #26):** six lines in three harness documents
+that only that branch carries — `.claude/cron-surveillance-prompt.md` 3,
+`roosync-cluster/docs/SEAT-AI-01.md` 2,
+`roosync-cluster/prompts/hermes-notebook-audit.prompt.md` 1. They sit **before**
+the upstream entry, away from PR #29's appended block, so the two branches
+merge cleanly (`git merge-tree --write-tree` rc=0, measured 2026-12-22).
+
+**Measured on exports, running the script itself, not the host module:**
+PR head `3956154fed1` = rc 1 / 43 lines; with the baseline block = rc 0, no
+advisory, `--strict-baseline` rc 0, `--all` still 44; negative control (one new
+`/tmp` in a clean file) = rc 1 in all three modes; 24 unit tests pass.
+
+**Instrument gotcha (measured 2026-12-22):** `_git_ignored(root)` calls
+`git ls-files --others --ignored --exclude-standard`. Exporting the tree inside
+the repo's ignored `.tmp/` makes **every** file read as ignored ⇒ a fake 0-hit
+"clean" result. Measure under `%TEMP%`, assert `git rev-parse
+--is-inside-work-tree` fails there and that >10 000 files were extracted.
+
+---
+
+## 5b. Windows `core.filemode=false` — shebang edits silently drop `+x`
+
+Measured 2026-12-22 on PR #29: changing `#!/bin/bash` to `#!/usr/bin/env bash`
+through a Windows index turned the three upstream `environments/benchmarks/
+{tblite,terminalbench_2,yc_bench}/run_eval.sh` from **100755 into 100644**, while
+the PR text claimed "line 1 only". Their documented invocations all use
+`bash <script>`, so no observed outage — but upstream's direct-execution
+interface was dropped. Restored with a mode-only commit (three modes, identical
+blobs).
+
+After any script edit done on this seat, check `git diff-tree -r origin/main
+HEAD` for mode deltas before pushing; `git diff` from a checkout with
+`core.filemode=false` shows them, but only if you look at the header lines.
+
+---
+
 ## 5. Known gaps in `hermes-restore-config.sh` (measured 2026-12-03, NOT regressions)
 
 | Site | Fact (measured 2026-12-03) | Effect |

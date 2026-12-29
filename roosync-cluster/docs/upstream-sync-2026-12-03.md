@@ -144,16 +144,27 @@ sync cycle stays bounded to the sync.
 
 ## 11. Rollback
 
-Fast path (while the old container is still on disk, stopped):
+**The old container `hermes-pre-sync-20261203` was removed 16/12 ~00:10Z** (disk cleanup asked by
+the Maintenance lane; the container had been stopped 12 days and its 19.2 GiB writable layer was
+the old container's own junk — `/opt/data` is the shared volume). The image `hermes-agent:sync-20261118`
+is kept as the rollback image. Rollback is now the image path only (spec captured from the old
+container's inspect before removal — identical shape to the running `hermes`: 8g mem == memswap,
+pids 1024, volume only, no published port, no extra host, image-default env):
 
 ```powershell
 docker stop hermes
 docker rename hermes hermes-sync-20261203-stopped
-docker rename hermes-pre-sync-20261203 hermes
-docker start hermes
+docker run -d --name hermes --restart unless-stopped `
+  -v C:/Users/MYIA/.hermes:/opt/data `
+  --memory 8g --memory-swap 8g --pids-limit 1024 `
+  hermes-agent:sync-20261118 gateway run
 ```
 
-Image path: `hermes-agent:sync-20261118` with the shape defined by
-`roosync-cluster/docker/docker-compose.ai-01.yml` — the old container's own inspect is the
-authority for the spec (this seat publishes no port and declares no extra host). The
-previously deployed source is pinned by the branch `sync/pre-20261203-deployed`.
+Also removed in the same cleanup: the stopped `hermes-dashboard` container (fenced by the compose
+profile since 17/10, recreated only with `--profile dashboard`) and the obsolete images
+`hermes-agent:sync-20261113` and `hermes-agent:ai-01-pre-rebuild-20261017` (no container used
+them). The `hermes-agent:ai-01` tag (compose file's `image:` name) stays. Measured on
+`docker system df`: containers 31.34 → 5.99 GB, images 100 → 97 (395.8 → 391.2 GB). The Docker
+VHDX does not shrink — the space becomes free inside it, not on C:.
+
+The previously deployed source is pinned by the branch `sync/pre-20261203-deployed`.
