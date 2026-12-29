@@ -1,6 +1,6 @@
 # Patches to Re-apply After Upstream Sync
 
-**Created:** 2026-06-02 (pre-sync reference) · **Rewritten:** 2026-12-03 (post-sync, measured)
+**Created:** 2026-06-02 (pre-sync reference) · **Rewritten:** 2026-12-03 (post-sync, measured) · **Updated:** 2026-12-29 (post-sync, measured, upstream v1.0.6)
 **Purpose:** the exact residual delta of our fork against upstream, for re-application after each merge.
 
 **Authority:** the numbers below are the measured output of
@@ -9,6 +9,78 @@
 measured on 2026-12-03 after the `sync/2026-12-03` merge. **29 insertions, 2 deletions
 across 3 shared files.** Everything else of ours is a file upstream does not ship
 (§ 4), so it survives a merge untouched.
+
+> **Re-measured 2026-12-29** after the `sync/2026-12-29` merge (upstream `a892beb8c6c`, v1.0.6):
+> `git diff --numstat upstream/main...HEAD` on the branch = **169 files, 40 310 insertions,
+> 4 deletions**; **seven** of those files are genuine patches on files upstream still ships
+> (§ 0 below), **111** are stale copies of files upstream deleted, **50** are fork-owned.
+> The §1-§3 diffs are unchanged (they are the same lines, re-measured); **two new members
+> joined the patched set** (`.gitignore`, and the previously undocumented
+> `agent/subdirectory_hints.py` patch).
+
+## 0. The patched set after the 2026-12-29 sync (v1.0.6) — measured
+
+| file | delta | section | what |
+| --- | --- | --- | --- |
+| `Dockerfile` | +8 | § 1 | CRLF strips + the two `cont-init.d` COPY lines |
+| `docker/main-wrapper.sh` | +17/−2 | § 2 | `.env` load, venv activation, cwd guard |
+| `.gitattributes` | +4 | § 3 | a 3-line comment + `.env.example text eol=lf` |
+| `.gitignore` | **+11** | § 0.1 | the seat's secret and scratch rules |
+| `agent/subdirectory_hints.py` | **+32/−1** | § 0.3 | **`_resolve_working_dir`** — the deleted-cwd guard |
+| `scripts/check_no_tmp_literals.py` | +5 | § 5a | three seat `_BASELINE` entries (PR #26) |
+| `pyproject.toml` | +1/−1 | § 0.4 | the stamp (`1.0.6+seat.20261229`) |
+
+`.gitmodules` (the tinker-atropos declaration) is **not** a patch on an upstream file: upstream
+ships none today, and ours is byte-identical to its last version ⇒ it is a **stale copy**
+(§ 0.5), carried with the `tinker-atropos` submodule. The pointer measured at the 29/12 merge:
+`65f084ee8054a5d02aeac76e24ed60388511c82b`. **Commit inside the submodule first, push, then bump
+the pointer** (global git rule).
+
+### 0.1 `.gitignore` (+11)
+
+`roosync-cluster/config/.env.secrets`, `.playwright-mcp/`, `.env.secrets`, `.tmp/`,
+`scratchpad_*`, `C:Users*` — the seat's **secret** and **scratch** rules. **Re-apply at each
+sync**: upstream may re-add a pattern that shadows ours (a re-added `.tmp/` rule would silently
+swallow the lane's scratch directories; an un-ignored `.env.secrets` would put a token in the
+image context — the `.dockerignore` also excludes it).
+
+### 0.3 `agent/subdirectory_hints.py` (+32/−1) — **previously undocumented**
+
+`_resolve_working_dir(working_dir)`: a long-running gateway whose process cwd was deleted (cron
+review workdirs under a tmp prefix) used to raise `FileNotFoundError` **at tracker construction**,
+killing every cron job; on Windows even the explicit-working-dir branch needs the guard
+(`Path.resolve()` consults `os.getcwd()` via `ntpath.realpath`). Fallback = the persistent
+Hermes home. The regression test is the fork's class `TestDeletedProcessCwd` in
+`tests/agent/test_subdirectory_hints.py` (+32 lines) — upstream rewrote that test file on 28/12
+(3 commits), so the merge kept **both** (upstream's file + the fork's class appended).
+
+**This patch was missing from this document until 2026-12-29** — it had been carried across
+merges by luck, not by the file. Any future upstream change to that file is a **conflict of
+content** (upstream touched it 3× on 28/12) — resolve by keeping both sides and re-running the
+fork's test class.
+
+### 0.4 The stamp (`pyproject.toml`)
+
+`version = "1.0.6+seat.20261229"` — applied in its own commit after the merges, never as part of
+a merge resolution (a merge must not carry a version bump).
+
+### 0.5 The 111 stale paths and the 50 fork-owned ones
+
+Stale = upstream deleted the file, the fork keeps the last upstream version, **byte-identical**
+(`environments/` 43, `roosync-cluster/` 35, `tools/` 6, `tests/` 5, `.claude/` 9,
+`optional-skills/` 4, `contributors/` 4, `docker/` 2, `rl_cli.py`, `.gitmodules`,
+`tinker-atropos`). Fork-owned = the `roosync-cluster/` tree, the prompts, the cron guard, the
+docs. **No deletion without a preservation proof** — the 03/12 sync kept them too.
+
+### 0.6 Hotfixes: the rule that the 29/12 sync had to apply
+
+A hotfix on an image file is **void** the moment upstream changes that file: the restore script
+applies it only while the image file still carries its pre-hotfix sha256. On v1.0.6 this bit the
+`gateway/run_runtime.py` patch (the seat's `state.db` link would be refused at every boot) ⇒
+**rebase before the recreate**, in a new `roosync-cluster/hotfixes/<date>/` directory **and** a new
+section in `hermes-restore-config.sh` (§ 8d-ter), the old section kept for the old image.
+Procedure in the seat's rules fiche, section 11.
+
 
 **Corrections vs the 2026-06-02 version of this file (measured 2026-12-03):**
 
