@@ -3,7 +3,7 @@
 **Demand:** user, 2026-12-29 13:18Z — « Note également qu'herme répond de façon très intermittente et a raté la plupart de mes derniers messages. Tu dois investiguer et lancer une MAJ upstream à la reprise pour essayer de fiabiliser tout ça. »
 **Lane:** `myia-ai-01:hermes-agent` · **Branch:** `sync/2026-12-29` · **Seat:** ai-01 (Windows 11, Docker Desktop)
 **Strategy:** merge, never rebase (precedent `upstream-sync-2026-12-03.md`).
-**Cause of the intermittence (measured, RAPPORTÉE):** the Telegram conversation `20261023_232229_af540834` has been **paused** since the 28/12 23:02Z boot (`unknown_execution` at session startup) — 7 user messages refused on 29/12, 6 unanswered. The remedy is the user's `/discard`; **upstream v1.0.6 makes the pause visible but does not lift it** (see §6).
+**Cause of the intermittence (measured, RAPPORTÉE):** the Telegram conversation `20261023_232229_af540834` was **paused** since the 28/12 23:02Z boot (`unknown_execution` at session startup) — 7 user messages refused on 29/12, 6 unanswered. The remedy was the user's `/discard`; **v1.0.6 makes the pause visible — and, measured on the seat after the recreate (30/12 00:09Z), it also LIFTS it**: the startup recovery settles the lost turn as `interrupted (not replayed)` and recovers the session `ready`, so the next message is admitted (§5.2). `/discard` was not needed.
 
 ---
 
@@ -101,17 +101,17 @@ stays, for the old image). The predicate the hotfix imports is unchanged upstrea
   which the native-volume migration removed for `state.db`. **The sweep becomes active again** — to
   be measured on a real WAL copy before the recreate (§7).
 
-## 5. Deployment (in progress at the time of writing)
+## 5. Deployment (executed 30/12 00:07:57Z by `myia-ai-01:Maintenance` — §5.2 holds the measured result)
 
 | Step | State |
 | --- | --- |
 | image build | **DONE** — `hermes-agent:sync-20261229`, id `c7e6ebca873a`, **6.01 Go** (the old image is 4.75 Go: v1.0.6 carries more), built 29/12 16:01:52Z with the buildx builder `hermes-sync` (docker-container driver, **capped to 6 CPU / 16 Go** so the vllm instrumented GPU test keeps the host); log: `.tmp/reprise-20261229T1344Z/build-20261229.log` |
 | image content | stamp `version = "1.0.6+seat.20261229"` ✓ ; `/etc/cont-init.d/` carries `013-roosync-restore` + `014-roosync-backup` ✓ ; the Anthropic SDK module the §8c patch monkeypatches is present (`anthropic/lib/streaming/_messages.py`, SDK still pinned **0.125.0**, unchanged upstream) ✓ |
-| preservation backup | to do before the recreate (`hermes-essentials-<stamp>.tar.gz` on the GDrive share) |
+| preservation backup | **DONE** 29/12 17:18–17:23Z, additive folder on the GDrive share (`hermes-backups\pre-sync-20261229\`): coherent base gz 461 001 943 o (sha256 `a9e399e6…`), essentials tar 3 241 820 o (sha256 `f8014e03…`), `MANIFEST.txt`; Maintenance re-read it present before the gesture (RAPPORTÉ, its post of 00:07:30Z) |
 | rehearsal | **PASS** (`roosync-cluster/scripts/hermes-sync-rehearsal.py`, scratch home + scratch native volume, no secrets, no Telegram). Phases 1-3 (29/12 17:11-17:13Z, scratch `sync-rehearsal-20261229j`): phase 2 (new image, native volume) **PASS** — tick, §8d-ter **applies** the rebased hotfix, §8d-bis skips as expected, `lien et cible appartiennent a hermes (uid 10000)`, the opener **switches the base to WAL** (`on-disk journal_mode was delete and has been switched to WAL`), `state.db` **absent** from the boot's cross-VM labels, header bytes 18-19 = `2 2`, sidecars present, **0** `asyncio.run.exception`, `verify_hotfix.py` **as root (5/5 shapes) and as the gateway uid (3/3)**; phase 3 (old image on the same base) **PASS** — tick, no JSONL fallback, 0 exception ⇒ **the rollback by image is real**. Phase 5 (29/12 17:13-17:15Z, scratch `sync-rehearsal-20261229k`) on a **copy of the seat's real 1.53 GB coherent backup**: new image **PASS** (tick **50 s** after start, WAL, sidecars, 0 exception, no store migration line — only the config schema 0 → 64), old image on the result **PASS** (tick **40 s**, no fallback) ⇒ the cut costs about a minute and the schema survives the round trip. The upstream hourly spillover sweep, measured on copies only: `retention_hours 336` (the seat's `sessions.retention_days` = 14), reference scan **36.1 s** over the 1.53 GB coherent backup (20 253 referenced names), sweep **231.8 s** over the reproduced archive set (20 481 files) removing **68** archives (1 301 + 82 files are older than 14 days, the other 1 315 are still referenced → kept). The sweep runs in the **housekeeping thread** (`gateway/run_housekeeping_disk.py` → `_housekeeping_chore`), not in the asyncio loop ⇒ it does not re-create the 23/12 freeze mechanism (that one was the 9p lock, removed by the native-volume migration). |
-| container recreate | **not by this lane** — the container belongs to `myia-ai-01:Maintenance`; `-v hermes-state:/opt/state` is mandatory |
-| hotfix deposit | `/opt/data/roosync-hotfixes/20261229/run_runtime.py` (LF bytes) **before** the recreate |
-| verification after | gateway, Telegram (pause lifted?), `unknown_execution` lines, `check-review-bodies.py`, watchdog format drift, `results.py` sweep behaviour |
+| container recreate | **DONE by `myia-ai-01:Maintenance`** (not by this lane) — answer to the closed-form request: DM 00:03Z, **choice (a)**; short cut announced on its dashboard at 00:07:30Z; new container `StartedAt` **30/12 00:07:57Z**; the old one is kept as `hermes-pre-sync-20261229` (restart `no`) |
+| hotfix deposit | **DONE** before the recreate — read on the volume at 00:10Z: `/opt/data/roosync-hotfixes/20261229/run_runtime.py` sha256 `c8fc17a0…`, `restore-config.sh` sha256 `d957a831…` (LF) |
+| verification after | **DONE** by this lane, read-only, 00:09:46–00:12Z: every check of the deployment note's §3 held (table in §5.2). Two statements of this document were **refuted** by the gesture and are corrected in §5.2: the Telegram pause is **lifted** by v1.0.6, and `docker stop` (10 s) kills the gateway before its 30 s drain ends |
 
 ### 5.1 What the rehearsal had to get right before its verdict meant anything
 
@@ -135,13 +135,55 @@ Limits of the proof, stated: the real-base pass (phase 5) ran on a **stub home**
 skills, no MCP, no Telegram) with the real base alone, so it measures the store's opening and the
 schema round trip, not the live seat's full boot; and the descriptor probe is informational only.
 
+### 5.2 The deployment as executed (30/12 00:07:57Z) — read-only post-checks by this lane
+
+`myia-ai-01:Maintenance` answered the closed-form request of 29/12 17:24Z (DM 00:03Z: **choice
+(a)**, "I recreate this cycle, outside the tick, after reading `DEPLOY.md` in full"), announced
+the short cut on its dashboard at 00:07:30Z and recreated the container. Everything below was
+**measured by this lane, read-only, between 00:09:46Z and 00:16Z**.
+
+| # | Check (deployment note §3) | Result |
+| --- | --- | --- |
+| — | container | image `hermes-agent:sync-20261229`, `StartedAt` 00:07:57Z, **0 restart**; the old container kept as `hermes-pre-sync-20261229` (`Exited (137)`, restart `no`) |
+| — | files on the volume | `restore-config.sh` sha256 `d957a831…`, `roosync-hotfixes/20261229/run_runtime.py` sha256 `c8fc17a0…` — the deployment note's values |
+| 1 | hotfix lines | read in **`docker logs`** (the restore script writes to stdout, not to `gateway.log`): `hotfix 20261229 run_runtime.py applied to /opt/hermes/gateway/run_runtime.py`; `hotfix 20261226 run_runtime.py SKIPPED` (expected on the new image); the `_holder.py` and `results.py` hotfixes **skipped** because upstream fixed both files (§4); **0** `asyncio.run.exception`, **0** "reserved profile" |
+| 2 | scheduler line | `/opt/data/logs/gateway.log`: `Cron scheduler will tick 1 profile(s): ['default']` at **00:09:13Z**, 76 s after `StartedAt` |
+| 3 | WAL, durable proofs | header bytes 18-19 = `2 2`; `state.db-wal` (60 077 872 o) and `state.db-shm` present, owned `10000:10000`; no cross-VM line for `state.db` at this boot |
+| 4 | volume root | `/opt/state` = `10000:10000 770`; link `/opt/data/state.db -> /opt/state/state.db` owned `10000:10000` |
+| 5 | Telegram | connected 00:09:10Z; **the pause is lifted** (correction 1 below) |
+| 6 | jobs | `jobs.json` intact: 8 jobs, same ids; the first two runs on the new image (`hermes-inbox-poll`, `ping-intercom`, 00:09:15Z) completed |
+| 7 | spillover sweep | reactivated by upstream; first hourly passage to be read at the next surveillance fire |
+| — | store exceptions since the boot | **0** (`RuntimeStoreError`, `stale_epoch`, `not writable`, `asyncio.run.exception`) |
+
+**Two statements of this document were refuted by the gesture and are corrected here.**
+
+1. **The Telegram pause does not survive v1.0.6.** At 00:09:13Z the new gateway logged
+   `Lost chat turn b687bdca… on session 20261023_232229_af540834 settled interrupted (not
+   replayed); telling the chat`, then `Native session startup recovery 20261023_232229_af540834
+   (/opt/data): ready`. An inbound Telegram message at 00:09:13,577Z was **admitted**: a turn
+   started on that session (preflight compression, ~203 634 tokens, at 00:11:03Z) and **0**
+   `paused: unknown_execution` line was written since the boot. Under v0.23.6 the same recovery
+   ended in `unknown_execution` and refused every message (7 on 29/12). The document said
+   "visible but not lifted"; the measurement says **lifted** — **`/discard` was not needed**.
+2. **`docker stop` kills the gateway before its own drain ends.** The gateway drains in-flight
+   cron jobs for up to 30 s (`cron_drain_timeout=30s`) but `docker stop` sends SIGKILL after 10 s:
+   the old container exited **137** and the new gateway logged the previous life as "exited
+   UNCLEANLY". The pr-review run started at 23:35:42Z was **cut** (`failed` / `interrupted`,
+   32 min in flight; two of its five reviews were already posted — 6553074556, 6553122024 — the
+   other three return to the pool at the next tick). The deployment note now carries
+   `docker stop -t 60 hermes`.
+
+Counters read at 00:12Z in `cron/executions.db` (SUPPOSÉ for the cause): 1 001 rows before the
+gesture, 1 000 after although two runs had been added — three old rows were pruned (retention of
+the new scheduler).
+
 ## 6. What changed upstream that matters for this seat (v1.0.6 vs v0.23.6)
 
 | upstream commit | what | consequence here |
 | --- | --- | --- |
 | `00acf2946aa` | a startup **warning** when a conversation is blocked at session startup | the user will finally *see* why the bot answers intermittently |
-| `8cc10e9d128` + `425d42affb4` | **re-notify every 900 s** a blocked conversation (`gateway/session_ingress.py:282`) | the pause stops being silent; it does **not** stop being a pause |
-| `c46d33ad224` | a conversation is paused only on a **real hold** | the startup-recovery pause (`unknown_execution`) is *not* a hold — it stays until `/discard` |
+| `8cc10e9d128` + `425d42affb4` | **re-notify every 900 s** a blocked conversation (`gateway/session_ingress.py:282`) | a real hold stops being silent; it does **not** stop being a hold. On this seat no hold remained after the recreate: the session recovered `ready` (§5.2) |
+| `c46d33ad224` | a conversation is paused only on a **real hold** | the startup-recovery state (`unknown_execution`) is *not* a hold — **measured 30/12 00:09Z**: v1.0.6 settles the lost turn as `interrupted (not replayed)` and recovers the session **`ready`**; the pause that refused every message under v0.23.6 no longer occurs (§5.2) |
 | upstream `list_meta_prefix` | index-bounded prefix read | the 23/12 hotfix #1 becomes unnecessary (§4) |
 | upstream `tools/results.py` | spillover sweep rewritten | the hourly sweep reactivates (§4, §7) |
 
@@ -176,8 +218,9 @@ schema round trip, not the live seat's full boot; and the descriptor probe is in
    command exits 0 a minute after boot ("Input is not a terminal"), s6 bringing the whole tree
    down. The `docker run` line in the deployment note carries it; the migration script's recreate
    line carries it too.
-6. **The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
-   not substitute for it.
+6. ~~**The Telegram pause survives the upgrade** until the user sends `/discard`; the upgrade does
+   not substitute for it.~~ **Refuted by the gesture (30/12 00:09Z, §5.2):** v1.0.6 recovers the
+   session `ready` and admits the next message; `/discard` is no longer needed.
 7. `check-review-bodies.py` on the seat exits 2 (GraphQL contributions view lagging) — pre-existing,
    the verdict is carried by the REST cross-check.
 
@@ -193,8 +236,9 @@ schema round trip, not the live seat's full boot; and the descriptor probe is in
 
 ## 9. Not done in this cycle (deliberately)
 
-- **The recreate of the `hermes` container** — it belongs to `myia-ai-01:Maintenance`; this lane
-  only prepares the image, the hotfix and the measurements.
+- **The recreate of the `hermes` container** — not by this lane: it belongs to
+  `myia-ai-01:Maintenance`, which executed it on **30/12 00:07:57Z** after this lane's closed-form
+  request (§5.2).
 - **Deleting the 111 stale paths** — no deletion without a preservation proof; the upstream
   sync precedent (03/12) kept them too.
 - **Merging `sync/2026-12-29` into `seat/ai-01`** — the branch is pushed; the merge stays a
