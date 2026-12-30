@@ -29,6 +29,10 @@
                      scheduler's OWN silence rule, ported in full (2026-12-18):
                      [SILENT] / SILENT / NO_REPLY and every shape the scheduler
                      suppresses, never a re-implementation of a fraction of it.
+                     A pr-review response that carries the contract line
+                     (N/N reviews posted) is exempt too: the bilan IS the proof,
+                     whatever its length (measured 2026-12-30 11:20Z, 98 chars,
+                     2 reviews verified at REST, one false Telegram alert).
       SEARCH-DUMP  — the final response ends in raw web-search results (numbered
                      bold titles, each followed by an indented non-GitHub URL):
                      the turn stopped right after a search, with no report.
@@ -621,7 +625,17 @@ foreach ($dir in (Get-ChildItem -Path $outputRoot -Directory -ErrorAction Silent
                     $silent = $true
                     Write-Log ("NEAR-SILENT — {0} ({1}): the response is a marker shape the scheduler does NOT recognize{2}" -f $label, $r.Name, $nearNote) $nearLevel
                 }
-                if ($chars -lt $MinChars -and -not $silent) { $reason = "SHORT-OUTPUT" }
+                # A pr-review response that carries the CONTRACT LINE has delivered its
+                # bilan: its length is not evidence of a dead run. Measured 2026-12-30
+                # 11:20:18Z: a complete run (2/2 reviews posted, both verified at REST -
+                # review 6559304979 at 11:15:37Z and review 6559348140 at 11:19:51Z)
+                # whose whole response was 98 chars, below the 100-char floor, was read
+                # as SHORT-OUTPUT and a Telegram alert went out for work that was done.
+                # The same predicate as TRUNCATED-REASONING below decides it, so both
+                # signals agree on what a bilan is. The floor still applies to every
+                # other response, pr-review included.
+                $hasContract = ($label -match 'pr-review') -and ($response -match $PrReviewContractPattern)
+                if ($chars -lt $MinChars -and $silent -eq $false -and $hasContract -eq $false) { $reason = "SHORT-OUTPUT" }
                 elseif ($chars -ge $TruncatedMinChars -and -not $silent -and $label -match 'pr-review' -and $response -notmatch $PrReviewContractPattern) {
                     $reason = "TRUNCATED-REASONING"
                     # Measured 2026-12-18 19:40:13Z: a DELIVERED run (3 reviews) whose
