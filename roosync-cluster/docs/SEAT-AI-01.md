@@ -1532,7 +1532,7 @@ Fenêtre mesurée : `2026-12-29T23:53Z` → `2026-12-30T11:53Z`. Conteneur **inc
 | Unique échec | `notebook-audit` 10:20:13Z→10:21:15Z — `RuntimeError: HTTP 429: Rate limit reached for requests`, 3 retries épuisés ; coïncide avec le redémarrage drainé du hub `po-2025:claudish` (10:21:26Z) |
 | Rapports | 71 classifiés : 1 RUN-ERROR, 70 ok, **0 THREAD-FAIL** |
 | Reviews | dernière review marquée **6559708339 à 11:45:27Z** (PR #35919) ⇒ **gap 8 min** ⇒ critère (b) **non** atteint ; ids cités par les rapports = 12 distincts, **moins 1 pré-existante ⇒ 11 reviews** (plancher REST ≥ 17) |
-| Livraisons | `delivered=25 failed=0` (jour UTC 30/12) ; 29/12 complet = 56 |
+| Livraisons | `delivered=26 failed=0` (jour UTC 30/12, re-mesuré à 12:16Z : 4 dans `agent.log.1` + 22 dans `agent.log` — **compter les deux fichiers**, la rotation a eu lieu à 01:47Z) ; 29/12 complet = 56 |
 | `_tour` | `relance-issues-ledger.json` : `_tour.last` = **T#287**, `at` 2026-12-30T00:32Z, `fire` 00:13:00Z, `precedent` T#286, `posted=true`, `messageId cluster-health-T287` ⇒ **la dette du feu précédent (« non avancé à T#286 ») est résolue** (T#285 → T#287) ; `_meta.last_tour` reste à T#285 (champ secondaire périmé) |
 | Bus | dernière écriture du bot 11:45:40Z sur `cluster-coordination` ; **aucun** motif `bus down`/`write failed` |
 | Tâches hôte | 6 tâches `Hermes*` `LastTaskResult=0` ; GDrive 00:53Z → `hermes-essentials-20261230-0053Z.tar.gz` (3 277 476 o) ; state-backup 11:17Z ; **pruner 01:23Z `scratch_after_mb=38563` (> ligne rouge 30 Go, `du` hôte expiré > 120 s)** |
