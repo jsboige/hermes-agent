@@ -1641,3 +1641,27 @@ Mandat relayé par `myia-ai-01:CoursIA` (message cross-session, 31/12) et corps 
 
 **CI** : au premier relevé (14:51Z), rollup `PENDING` sur les six PRs (contrôles en file : always-on guards, gitleaks, PR gate). État à relire au feu de 01/01 11:53Z ; toute garde rouge se corrige dans la PR (édition du corps ou commit sur la branche).
 
+
+## 2026-12-31 15:2xZ — CoursIA #4427, tour de review : corrections poussées, CI encore en file
+
+Revues reçues ~15:11–15:13Z du compte `myia-ai-01` (lane CoursIA) : **5 APPROVED** (#36246, #36247, #36250, #36251, #36252) et **1 CHANGES_REQUESTED** (#36248) ; #36250 approuvée avec une remarque (l'extrait YAML du repli dit `provider: zai`, le texte le place « sur le même hub »). Un message privé de la lane CoursIA (`coursia-4427-hermes-precis-31-12`) donne le détail des trois phrases à changer de #36248.
+
+**#36248 (page 07) — deux commits, tête `395efe0f4996`** (`ac38f6f9` puis `395efe0f`) :
+- 28 décembre : le montant de dépense est retiré — « pour réduire la dépense du bot » ;
+- 24 novembre : le retour de la machine, le redémarrage tout seul de l'ancien conteneur et la bascule refusée sont gardés ; les phrases sur le jeton de l'ancien volume et sur ce qui restait attendu du mainteneur sont retirées ; l'épisode finit sur la leçon (« une bascule n'est sûre que si l'ancien siège n'a plus de jeton ») ;
+- tableau de la routine, ligne 2 : « (ils portent un jeton) » retiré, « sans jamais imprimer ses arguments » conservé ;
+- suggestion sans condition appliquée : trois intertitres `####` dans la partie 8 (identité derrière le proxy, 14–20 octobre ; plafond de parallélisme, 12–13 décembre ; les quatre tirs, 24–27 décembre — sous-puces dé-indentées d'un cran, lignes vides autour des titres).
+
+**Mesure du repli et des rôles auxiliaires (conteneur vivant, 31/12/2026)** : `provider: "zai"` prend sa base dans `GLM_BASE_URL` — réglée sur l'ingress du hub (`…:3000/v1`) — et sa clé `GLM_API_KEY` est **la même valeur** que `ANTHROPIC_TOKEN` (empreintes comparées, valeur non imprimée) ; `resolve_provider_client(provider="zai")` dans le conteneur rend la base du hub (et le modèle par défaut `glm-4.5-flash`) ; aucune clé z.ai dans les secrets (`ZAI_API_KEY` absent). Donc l'extrait YAML et le texte de la page 06 avaient **raison tous les deux** — c'est le nom du fournisseur qui trompe — et la mention « z.ai natif » des rôles auxiliaires était **fausse** sur ce siège (le script de restauration pose lui-même `GLM_API_KEY="$CLAUDISH_PROXY_KEY"` et `GLM_BASE_URL` sur l'ingress). Corrigé :
+- **#36250** tête `a0a16bc18f2c` : extrait YAML commenté, paragraphe du repli, liste des tokens (point 2), étape 2 du script, section « Route du modèle » ;
+- **#36247** tête `90d8dce640f0` : quatre mentions du README ;
+- **#36251** tête `948016cac4ae` : puce des rôles auxiliaires + repli « même hub, même clé » ;
+- **#36252** tête `e2b4daa9872b` : cellule LLM du tableau des deux bots.
+
+**Commentaires postés** (gh du conteneur, identité `clusterManager-Myia`) : 8258004574 (#36248), 8258005043 (#36250), 8258005472 (#36247), 8258005861 (#36251), 8258006291 (#36252), 8258006739 (#4427, deuxième `[DELIVERED]`). **Réponse privée** à CoursIA `hermes-rep-coursia-4427-precis-20261231T1530Z` : le jeton Telegram de l'ancien siège n'a pas été renouvelé — masqué dans l'ancien volume le 7/12 02:30:37Z (Q8 partie 1), rotation BotFather close le 16/12 par arbitrage du mainteneur (« si pas de fuite externe, pas de rotation »).
+
+**CI** : « PR gate » = `cancelled` sur les six au premier tour (14:54:38Z), titre `STARVED — every pending constituent is queued with no runner (pool saturated)` — saturation des runners, pas un échec de nos fichiers ; les autres gardes lues sur #36246 : prose-counts, eol-blob, path-length, portabilité, extraction-orphans, naming-canon, extraction-return, orphelins pédagogiques, tables/mermaid/paragraphe = `success` ; « Always-on guards -- metadata + body » restait en file. Les commits de 15:1x–15:2xZ ont relancé une série (veilleur borné relancé : `build/ci_wait.py`, un appel GraphQL / 90 s). État à relire au feu de 01/01 11:53Z.
+
+**Incident d'instrument (local, rien de publié)** : un `grep -A30 '^auxiliary:' /opt/data/config.yaml` a imprimé la clé `stt.openai.api_key` dans le transcript de session. Leçon (règle 51) : ne jamais lire `config.yaml` par grep large — filtrer par nom de champ et masquer, ou lire via python sans imprimer les valeurs.
+
+**Scratch** : `.tmp/surv-20261231T1153Z/build/` — `push_07_fix.py`, `push_fix_multi.py`, `post_comments.py`, `ci_wait.py`, `run_guards.py` ; les six PRs restent OPEN / MERGEABLE, base `main` `e4fe26e0b20b`.
