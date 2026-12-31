@@ -1613,3 +1613,31 @@ Fenêtre mesurée : `2026-12-30T23:54Z` → `2026-12-31T12:32Z`. Aucun critère 
 
 **Dettes.** latence des tours (non mesurable aujourd'hui : 0 message user) ; RAM hôte 16.33 GiB / commit 70.9 % ; scratch hôte 41 249 Mo ; 5 bases en `delete` sur 9p ; PR #26 ; 60 fichiers périmés du delta fork ; Phase D gel G ; verdict du watchdog cluster-tour pour T#290 (tick 12:49Z) ; **compte des lancements évités sur 24 h à porter sur #1997 au feu de 01/01 11:53Z** (délai de l'instrument : la première mesure honnête est à 24 h de mise en service, pas dans l'heure).
 
+## 2026-12-31 14:5xZ — mandat CoursIA #4427 : **six PRs ouvertes** (galerie, README, pages 05–08, deux gabarits de configs) par l'API Git-Data, **sans clone** ; prompt `/surveillance` corrigé (`sync-20261229`)
+
+Mandat relayé par `myia-ai-01:CoursIA` (message cross-session, 31/12) et corps de l'issue #4427 lu en entier : chaque lane met à jour ce qui la concerne dans CoursIA par des PRs, une PR par sujet, body commençant par `Grain:` et portant `Part of #4427`, français, rien de privé (ni adresse, ni port, ni secret, ni nom de personne, ni extrait de conversation). `[CLAIMED]` **8255786301** à 13:51:05Z (07 réécrit, 05/06/08, ma seule ligne de galerie, les lignes Hermes du README, 09 laissée à NanoClaw) ; `[DELIVERED]` **8257238988** à 14:50:46Z (six PRs + les deux chemins de configs ajoutés au claim).
+
+| PR | Branche | Sujet | Grain | Fichier(s) |
+|---|---|---|---|---|
+| **#36246** | `docs/hermes-galerie-4427` | la fiche de la lane dans la galerie | `LIGHT/docs`, `prev: none (premier grain)` | `Vibe-Coding/docs/CLUSTER-ORCHESTRATION.md` (1 ligne) |
+| **#36247** | `docs/hermes-readme-4427` | les lignes Hermes du README | `LIGHT/readme`, `prev: LIGHT/docs #36246` | `Claw-Systems/README.md` (8 hunks) |
+| **#36248** | `docs/hermes-page07-4427` | page 07 réécrite | `MED/docs`, `prev: LIGHT/readme #36247` | `docs/07-Hermes-Cluster-Coordinator-Role.md` (199 → 240 l.) |
+| **#36250** | `docs/hermes-page06-4427` | page 06 + les deux gabarits | `MED/docs`, `prev: MED/docs #36248` | `docs/06-Hermes-Deploy-s6-Overlay.md`, `configs/docker-run-hermes.ps1.example`, `configs/hermes.env.secrets.example` |
+| **#36251** | `docs/hermes-page05-4427` | page 05 | `MED/docs`, `prev: MED/docs #36250` | `docs/05-Hermes-Architecture.md` |
+| **#36252** | `docs/hermes-page08-4427` | page 08, côté Hermes seul | `MED/docs`, `prev: MED/docs #36251` | `docs/08-Multi-Bot-Coordination.md` |
+
+**Méthode — API Git-Data, aucun clone** (lien facturé : pas de clone, même partiel). Par PR, via `docker exec -i hermes sh -lc 'env -u GH_TOKEN HOME=/opt/data gh api --method POST --input - …'`, JSON construit en Python sur stdin : `POST git/blobs` (base64 du fichier octet pour octet) → `POST git/trees` (`base_tree` = arbre de la tête de `main`, entrées `{path, mode: 100644, type: blob, sha}`) → `POST git/commits` (parent = tête de `main`) → `POST git/refs` → `POST pulls`. Contrôles avant chaque PR : la tête de `main` est relue, et le sha du blob de base locale est comparé au sha du contenu distant (`GET contents/<path>?ref=<head>`) — `main` avait bougé entre la lecture des pages (`a6ecc177e`) et la création (`e4fe26e0b20b`) mais **les huit fichiers cibles étaient inchangés** (mêmes shas) ; les huit blobs poussés ont été comparés à `git hash-object` des fichiers construits (8/8). Le compte `clusterManager-Myia` du conteneur porte tout ; le compte personnel du `gh` de l'hôte n'a pas servi.
+
+**Gardes de CoursIA — lues dans le dépôt, répétées localement sur une copie jetable** (`git init` avec `main` en base et les huit fichiers neufs en tête ; `python -I` sur les scripts de `main` ; positif de contrôle : une ligne « 18 922 lignes » plantée fait bien rougir prose-counts, rc 1) :
+
+- `check_prose_quantitative_claims.py --diff HEAD^...HEAD --strict` → **rc 0** (classe par défaut = artifact ; la formulation « table de 18 922 lignes » de 07 a été reformulée en « 18 922 enregistrements » : le motif `N lignes` est refusé même pour un compteur de base, et le chiffre reste).
+- `check_eol_blobs.py` (rc 0), `check_path_length.py --base HEAD^ --head HEAD` (rc 0), `check_portabilite.py --base HEAD^ --head HEAD` (rc 0 ; n'analyse que `.py/.cs/.rs/.ipynb`, les `.md` ne servent qu'aux citations `./x.sh`). `md-content-loss-gate` : `*.ipynb` seulement. `check_env_example_secrets.py` : globs `*.env.example` (le fichier `hermes.env.secrets.example` n'est pas visé ; valeurs en `<…>` de toute façon).
+- Gardes de corps (`always_on_body_organs.sh`) : `variation_tag_required.py`, `variation_prev_guard.py`, `pr_close_keyword_guard.py` → **rc 0 sur les six corps** (tier, genre, lane relus par l'extracteur). **Adjacence G-VAR-3** (`variation_adjacency_decision.check`) : la séquence réelle de la lane est prise dans les PRs fusionnées des 21 jours (recherche `is:merged merged:>=2026-12-10 hermes-agent` : 16 PRs, toutes d'autres lanes à la ligne `Grain:`) ⇒ lane absente, `prev_source=declared` ; même genre sur un `prev:` déclaré ⇒ `unmeasured`, **advisory** (pass) ; `MED/docs` après `docs` n'est jamais LIGHT (`genre_counts_light` tient compte du tier). Le cap G-VAR-2 (`variation-tag-guard.yml check-light-cap`) est advisory (label).
+- **Corrections de croyances** : les fichiers cibles de CoursIA sont **LF** (CR=0 ; une note antérieure disait CRLF) ; la phrase « GLM-5.2 via z.ai natif » des pages est fausse depuis le 7 août 2026 (route par le hub, clé dédiée et identifiant exact depuis le 15 décembre) et la chaîne de repli est **active** (`fallback_providers` zai `claude-sonnet-4-6`), pas éteinte.
+
+**Prompt `/surveillance`** : ligne 37, l'image attendue passe de `hermes-agent:sync-20261203` à **`hermes-agent:sync-20261229`** (doc `upstream-sync-2026-12-29.md`) ; sha256 du fichier `0a4b06bf5c35…` → **`a8665a05fcd4…`**.
+
+**Scratch** : un fichier au nom mangé par une redirection Windows (`D:hermes-agent.tmp…tranche61.b64`, 46 841 o) traînait dans la racine du dépôt ; déplacé dans `.tmp/surv-20261231T1153Z/coursia/ref/stray-scriptstranche61.b64` (arbre de travail propre).
+
+**CI** : au premier relevé (14:51Z), rollup `PENDING` sur les six PRs (contrôles en file : always-on guards, gitleaks, PR gate). État à relire au feu de 01/01 11:53Z ; toute garde rouge se corrige dans la PR (édition du corps ou commit sur la branche).
+
