@@ -1712,3 +1712,35 @@ Trois gates étaient en `cancelled` (STARVED) — 52989684974 (#36247), 52989961
 **Skills** : `cluster-coordination-check` 67 722 / `coursia-notebook-audit` 62 644 / `hermes-pr-review-lane` 57 364 ; rotation appliquée (fichiers `references/` du 28 au 30/12) ; toutes < 80 000 ⇒ pas de scission ; 0 dossier `*.rollback-broken`, 0 SKILL.md > 90 ko.
 
 **Scratch** : `.tmp/surv-20261231T2353Z/build/` (`m1_all.py`, `m2_ids.py`, `m3_gh.py`, `m4_gates.py`, `m5_announced.py`, `tour.txt`, `essai5917.txt`) ; les essais du masquage dans `.tmp/surv-20261231T2353Z/`.
+
+## 2027-01-01 12:01Z — Feu 12 h : les 6 PRs CoursIA mergées, latence 874,7 s, ids d'avis corrigés à la source
+
+**Feu du 01/01 11:53:05Z (précédent : 31/12 23:53Z). Verdict WATCH — 0 escalade, 0 question ouverte.**
+
+**Conteneur / gateway / ressources** : `hermes-agent:sync-20261229`, **Up 2 jours** (démarré 30/12 00:07:57Z), **0 restart** ; MEM **1,852 GiB / 8 GiB (23,2 %)** ; 186 pids ; gateway pid 536 (uid hermes) ; hôte : **commit 69 %**, RAM disponible **25,57 GiB** ; scratch **41 359 Mo** (pruner 01/01 01:44Z, `scratch_after_mb=41359`) — **au-dessus de la ligne rouge 30 Go** ; watchdogs hôte verts (`Hermes-Review-Watchdog` 0x0 12:37Z, `Hermes-CronOutput-Watchdog` 0x0 12:41Z, `Hermes-ClusterTour-Watchdog` 0x0 12:49Z, `Hermes-State-Backup` 0x0 12:17Z, `Hermes-Cache-Pruner` 0x0 02:23Z, `Hermes-GDrive-Backup` 0x0 01:53Z), `NextRunTime` non nul partout ; GDrive `hermes-essentials-20270101-0053Z.tar.gz` « OK produced » à 00:53Z.
+
+**Crons bot (31/12 23:53Z → 01/01 12:01Z)** : **219 runs = 218 `completed` + 1 `running` + 0 `failed`** (pr-review 54 + 1 en vol depuis 11:35:13Z, ping-intercom 69, inbox-poll 72, notebook-audit 18, cluster-tour 3, morning-brief 2) ; durées pr-review **5,8 à 51,6 min** ; **0 erreur amont et 0 mort silencieux** (les 14 rapports pr-review portent tous la ligne de bilan `N/N reviews posted`) ; **35 rapports de 0 octet = 35 sauts des portes #1997** (24 `ping-intercom` + 11 `inbox-poll`).
+
+**Reviews** : **58 identifiants distincts vérifiés au REST** (74 PRs citées par les rapports de la fenêtre + les 2 avis du run de 11:35Z vérifiés à part) ; dernier avis **6583129808 à 11:50:48Z** (`#36472` CHANGES_REQUESTED) ; `check-review-bodies.py` **exit 0** mais **vue GraphQL en retard de 5,2 h** (head 06:42:25Z, 0 nœud CoursIA) ⇒ verdict porté par le REST (4ᵉ cécité toujours active) ; watchdog review « OK » à 11:37:12Z avec la même observation de retard de vue.
+
+**Telegram** : connecté depuis le boot (30/12 00:09:10Z) ; **2 incidents réseau transitoires** dans la nuit — timeout 02:15:47Z (récupéré 02:16:58Z) et bascule d'IP Telegram 05:51:18Z (récupérée dans la seconde) ; **jour UTC 01/01 : 22 livraisons / 0 échec**.
+
+**Latence — nouveau pire mesuré** : **1 message user entrant à 11:20:17Z** (132 car.) → **réponse à 11:34:52Z, `time=874,7 s`, 26 appels API**, 2 020 car. livrées au groupe. Médiane connue 252 s, max précédent 598,9 s (30/12) ⇒ **874,7 s est le pire de l'historique mesuré** ; 31/12 : 0 message entrant (latence non mesurable).
+
+**Bus** : dernier write du bot **11:51:02Z** (`[DONE] CoursIA #36472`) ; aucun « bus down / undelivered / fallback » ; **tour T#291 publié** (~00:23Z), verdict watchdog cluster-tour **OK** (tick 11:49Z, `last_health` 00:24:12Z, `ok=98 missing=55`).
+
+**CoursIA #4427 — MANDAT CLOS** : les **6 PRs mergées** — #36246 31/12 16:57:41Z, #36248 31/12 17:33:40Z, #36252 31/12 17:34:47Z, **#36247 (README) 01/01 06:40:16Z, #36250 (page 06) 01/01 06:41:23Z, #36251 (page 05) 01/01 06:42:22Z** — `merged=true` au REST (règle 55 : `state=closed` ≠ mergé), `PR gate` et gardes de contenu vertes.
+
+**Mise en place — cran du feu : le bot annonçait des identifiants d'avis faux (404), corrigé à la source.** Deux avis existent, l'`id` cité non : `#36359` (annoncé `6580608970`, réel **6580608687** COMMENTED 02:26:27Z tête `3cdb76f1`) et `#36336` (annoncé `6582814657` — l'id de l'avis **suivant** `6582814658` — réel **6582792189** COMMENTED 10:47:35Z tête `a218b0a8`). Signalés deux fois par `myia-po-2026:hermes-agent` (04:48Z, 11:49Z) — **signalements exacts**, le bot a répondu aux deux. Geste : section « IDENTIFIANT D'AVIS CITÉ (OBLIGATOIRE) » ajoutée au **prompt live** du job `hermes-pr-review-ai01` (copier l'`id` de la réponse `POST /pulls/NNN/reviews` ; contre-vérification `GET /pulls/NNN/reviews --jq '.[] | "\(.id) \(.state)"'` avant le post ; à défaut de l'id, écrire PR + état, **jamais un id**) ; pose par `cron.jobs.update_job` — **essai à blanc puis écriture**, sauvegarde `/opt/data/cron/jobs.json.bak-20270101T1153Z-review-id-citation` + copie hôte `C:\Users\MYIA\hermes-backups\jobs.json.pre-reviewid-20270101T1153Z`, sha `2a495290…` → `150a00b5…`, prompt live 13 706 → **14 623** car., 8 jobs intacts ; **source du dépôt resynchronisée dans le même geste** (`roosync-cluster/prompts/hermes-pr-review.prompt.md`, qui était en retard d'une version sur la ligne 25). Post de correction sur `cluster-coordination` + réponses aux deux signalements.
+
+**Escalade : aucune.** (a) conteneur up, 0 restart ; (b) dernier avis il y a 10 min ; (c) écriture bot il y a 10 min ; (d) 0 échec silencieux sur 219 runs. Organe des escalades, **passe neuve** (`--force`, 57 s, 98 tableaux, 202 archives) : **35 échéances dépassées / 16 en attente / 1 727 closes**, **0 ligne de ma lane** (toutes closes) ; exit 2.
+
+**Registre** : 0 question ouverte (collecteur exit 0 ; ma lane 0 ; 0 warning) ⇒ pas d'entrée `[ASK-USER]`.
+
+**Cron harnais** : `fd6386d5` (`23 */12 * * *`, `/surveillance`, **seul**) → prochain tir 02/01 11:53Z ; one-shot `7301ae74` (12:15Z) pour le compte #1997 sur 24 h.
+
+**Skills** : `cluster-coordination-check` 67 722 / `hermes-pr-review-lane` 57 364 / `coursia-notebook-audit` 62 644 — **inchangés sur 12 h**, pas de rotation ; 0 dossier `*.rollback-broken`, 0 SKILL.md > 90 ko.
+
+**Dettes restantes** : latence des tours (874,7 s) ; scratch hôte 41 359 Mo > ligne rouge 30 Go ; 5 bases en `delete` sur 9p ; PR #26 brouillon ; 60 fichiers périmés du delta fork ; Phase D (gel G) ; compte #1997 sur 24 h (one-shot 12:15Z).
+
+**Scratch** : `.tmp/surv-20270101T1153Z/build/` (`m1_all.py`, `m2_ids.py`, `m4_gh.py`, `m5_reviews.py`, `patch_review_prompt.py`, `prprompt.md`, `prprompt_new.md`, `degraded_force.out`, `questions.json`, `revbodies.out`).
