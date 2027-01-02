@@ -12,6 +12,11 @@
   Cette garde applique la MÊME règle que l'élagage manuel validé par l'utilisateur
   (GO verbatim 05/11 : « Ok pour un élagage ciblé de toute ce qui est regénérable ») :
     - `cache/scratch/*` non-`hermes_*`  plus vieux que -MainHours  (48 h par défaut)
+    - `cache/scratch/<dir>/*` (profondeur 2, hors `hermes_*`) plus vieux que -MainHours
+      — CORRECTIF 02/01/2027 : `cache/scratch/prrev`, répertoire de travail de la
+      lane pr-review, est réécrit à chaque run (mtime toujours frais) donc jamais
+      éligible au 1er niveau ; ses 1 220 entrées de plus de 48 h (474 104 fichiers,
+      41 630 Mo mesurés le 02/01 à 11:46Z) étaient hors d'atteinte de `-maxdepth 1`.
     - `cache/scratch/hermes_*`          plus vieux que -KernelHours (72 h par défaut)
       (entités du gateway : kernels jupyter + sockets RPC ; une entrée vivante est
        récente, une entrée de 72 h est un kernel mort)
@@ -102,6 +107,14 @@ echo "refs main=$REF_MAIN kernel=$REF_KERN audit=$REF_AUD"
 # file2 n'existe pas ⇒ toute entrée était skipée, manifeste toujours vide,
 # « OK - rien à élaguer » mensonger par construction (garde inerte).
 find /opt/data/cache/scratch -maxdepth 1 -mindepth 1 ! -name 'hermes_*' ! -newermt "$REF_MAIN" -printf '/opt/data/cache/scratch/%f\n' >> "$MAN" 2>/dev/null
+# PROFONDEUR 2 (CORRECTIF 02/01/2027) : entrées enfants d'un répertoire de 1er
+# niveau, même âge, hors `hermes_*` (règle 72 h conservée au 1er niveau seul).
+# Sans cette règle `scratch/prrev` (mtime réécrit à chaque run pr-review, donc
+# jamais éligible au 1er niveau) accumulait sans borne : 1 437 entrées /
+# 495 183 fichiers / 41 630 Mo au 02/01, dont 1 220 entrées et 474 104 fichiers
+# de plus de 48 h. Une entrée dont le parent est déjà listé est un doublon
+# inoffensif : la boucle de suppression saute ce qui n'existe plus (`[ -e ]`).
+find /opt/data/cache/scratch -mindepth 2 -maxdepth 2 ! -newermt "$REF_MAIN" -not -path '/opt/data/cache/scratch/hermes_*' -printf '%p\n' >> "$MAN" 2>/dev/null
 # scratch : entités hermes_* (kernels/sockets)
 find /opt/data/cache/scratch -maxdepth 1 -mindepth 1 -name 'hermes_*' ! -newermt "$REF_KERN" -printf '/opt/data/cache/scratch/%f\n' >> "$MAN" 2>/dev/null
 # audit
