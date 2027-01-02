@@ -1744,3 +1744,39 @@ Trois gates étaient en `cancelled` (STARVED) — 52989684974 (#36247), 52989961
 **Dettes restantes** : latence des tours (874,7 s) ; scratch hôte 41 359 Mo > ligne rouge 30 Go ; 5 bases en `delete` sur 9p ; PR #26 brouillon ; 60 fichiers périmés du delta fork ; Phase D (gel G) ; compte #1997 sur 24 h (one-shot 12:15Z).
 
 **Scratch** : `.tmp/surv-20270101T1153Z/build/` (`m1_all.py`, `m2_ids.py`, `m4_gh.py`, `m5_reviews.py`, `patch_review_prompt.py`, `prprompt.md`, `prprompt_new.md`, `degraded_force.out`, `questions.json`, `revbodies.out`).
+
+## 2027-01-02 00:1xZ — Feu 12 h du 01/01 23:53Z : 72 runs sans échec, 62 avis au REST (38 cités), latence 835,8 s, rétention des rapports mesurée
+
+**Heure du feu — piège `CronList` (mesuré sur ce feu).** Le cron `fd6386d5` a tiré à **23:53Z le 01/01** (00:53 locales), soit 12 h après sa création (01/01 12:05Z) : la cadence a tenu. Or `CronList` annonçait « next run Jan 2 **12:53pm** » et le feu précédent a écrit « prochain tir 02/01 11:53Z » — **faux de 12 h**. L'affichage 12 h du harnais rend l'heure minuit en « 12:xxpm ». Un cron créé l'après-midi tire à minuit : lire le prochain tir comme « heure de création + 12 h », et tenir un « 12:xxpm » pour suspect quand il tomberait 24 h après la création.
+
+**Conteneur / gateway / ressources.** `hermes-agent:sync-20261229`, Up 3 j (démarré 30/12 00:07:57Z), **0 restart**, **MEM 1,116 GiB / 8 GiB (14,0 %)**, pids 172 ; passerelle pid 536 (uid 10000) ; `restore-config.sh` du volume identique au dépôt (sha `d957a831c6889d3d`) ; identité `gh` du conteneur `clusterManager-Myia` ; les 7 mentions de `GH_TOKEN_JSBOIGE` sous `skills/` sont des interdictions ou des notes. Hôte : RAM libre 32,48 GiB / 191,76 ; commit 69 % (267,65 / 383,76 GiB) ; C: 713,0 GiB libres ; **D: 145,5 GiB libres (15,6 %)**, en baisse (148,8 GiB à 18:33Z ; écrivains = paquets git CoursIA, sujet `ai-01:Maintenance`), au-dessus du seuil preserve-only de 12 % ; boot du 29/12 13:32:31Z.
+
+**Crons bot (fenêtre 01/01 12:01:43Z → 23:53Z).** **72 runs = 72 completed, 0 failed, 0 running** : pr-review 18 (7,5 à 40,3 min), inbox-poll 24, ping-intercom 23, notebook-audit 6, cluster-tour 1. **0 échec silencieux** : 18/18 rapports pr-review portent leur ligne de bilan ; watchdog cron-output `OK` à chacun des 24 ticks (12:11Z → 23:41Z). Six slots pr-review sans run (15:35, 16:35, 18:05, 21:35, 22:35, 23:35) = run précédent encore en vol, bénin.
+
+**Pré-contrôles #1997.** **34 lancements de modèle évités dans la fenêtre = 34 rapports de 0 octet, appariés à la seconde** (23 `ping-intercom` + 11 `inbox-poll` ; premier 12:23:27Z, dernier 23:45:31Z), **0 `GATE_INDISPONIBLE`** ; 91 sauts cumulés depuis la mise en service (31/12 12:27:28Z).
+
+**Rétention mesurée (nouveau).** `cron/output/<job>/` ne garde que les **50 derniers rapports par job** (`cron.output_retention`, `cron/jobs.py:3354`) : 50 fichiers dans chacun des six répertoires. Les 21 sauts du 31/12 (12:27 → 22:38Z) n'ont plus de rapport, alors que le compte du 01/01 12:15Z en voyait 57 sur 24 h. Un croisement par les rapports de 0 octet ne vaut donc que sur ~25 h (job à 30 min) ou ~34 h (pr-review) ; les instruments durables sont `executions.db` et les rotations d'`agent.log` (4 fichiers de 5,24 Mo : `.3` commence au 28/12 11:24Z, `.1` au 31/12 09:12Z — les lignes `skipping AI call` du 31/12 sortiront de la rotation vers le 03–04/01 ; le compte 24 h est livré, rien à re-mesurer).
+
+**Reviews.** 18 rapports pr-review dans la fenêtre ; **38 identifiants d'avis distincts cités comme postés, tous vérifiés au REST** (`clusterManager-Myia`, corps `[Hermes`) ; 4 ids cités sont des avis préexistants d'un autre auteur (3 `myia-ai-01`, 1 `jsboige`), exclus. **Borne basse large, dite** : le REST compte **62 avis du bot** sur les PR citées dans la fenêtre — **24 avis postés sans id dans le bilan de leur rapport** (runs 13:05, 16:05, 17:35, 18:35, 21:05, 23:05 : le bot écrit « #PR état » sans id). Dernier avis : **6586777784 à 23:44:40Z** (CoursIA #36571), 9 min avant le feu. Sur les 62 : 59 COMMENTED, 2 CHANGES_REQUESTED, 1 DISMISSED (6583443547, mcp-servers #2592) ; 58 CoursIA, 2 mcp-servers, 2 roo-extensions. Vue GraphQL du review-watchdog en retard (tête 17:26:40Z) : verdict porté par le REST, comme au feu précédent.
+
+**Règle « identifiant d'avis cité » (posée 01/01 11:53Z) — effet mesuré sur 12 h.** **0 identifiant faux** depuis : les 12 ids cités par le bot sur `cluster-coordination` depuis 19:26Z existent tous au REST, PR et état conformes. **Un glissement d'attribution** : le STATUS 20:24Z donne à #36533 l'id de #36532 (6585815771) ; le bot l'a **corrigé lui-même à 20:26Z** après relecture de `/reviews` (id réel 6585808227) — la contre-vérification que la règle demande fonctionne. Contre-partie : 6 runs sur 18 renoncent à l'id (voir « Reviews »).
+
+**Telegram / latence.** Token présent ; passerelle connectée depuis le boot (30/12 00:09:10Z). Jour UTC 01/01 : **48 livraisons / 0 échec**. **2 messages user dans la fenêtre** : 17:52:49Z → réponse 18:06:45Z (**835,8 s**) ; 18:26:56Z → 18:38:45Z (**708,9 s**) — sous le record de 874,7 s (01/01 11:20Z), tous deux à plus de 11 min. Dette ouverte, cause non mesurée.
+
+**Bus / tour.** Dernière écriture du bot : 23:45:13Z (`[STATUS Hermes pr-review 23:44Z]`, cluster-coordination). **T#292** posté sur `global` à 12:18Z (fleet 95/100, 8/9 en ligne, web1 `unknown` depuis 01:01Z), watchdog cluster-tour `OK` (ok=99, missing=55), puis `SKIP` aux ticks suivants (règle). 0 motif `bus down|undelivered|write failed` dans les messages lus. `workspace-hermes-agent` condensé à 19:03Z (21 messages archivés), `cluster-coordination` à 20:12Z. Le pair `myia-po-2026:hermes-agent` (19:47Z) a vérifié 10 avis cités au REST, tous conformes, et confirme les deux ids erronés du matin.
+
+**Cran de mise en place.** Bloc épinglé de la lane sur `workspace-hermes-agent` **rafraîchi dans ce cycle** : il datait du 31/12 12:34Z et portait trois faits périmés (cron `40306a9a`, dépôt `05222e25a64`, « compte #1997 dû le 01/01 »).
+
+**Escalade : aucune.** (a) conteneur up, 0 restart ; (b) dernier avis il y a 9 min ; (c) écriture bot il y a 8 min ; (d) 0 échec silencieux sur 72 runs. Organe des escalades, passe neuve (`--force`, 99 tableaux) : **32 échéances dépassées / 15 en attente / 1 748 closes**, exit 2 ; **0 ligne ouverte de ma lane** (10 lignes, toutes closes) ; 2 avertissements de forme sur deux fermetures anciennes (03/12 : portée sans cible ; 26/12 : fermeture sans mesure), sans escalade ouverte.
+
+**Registre** : 0 question ouverte (collecteur exit 0 ; 45 lanes ; ma lane 0, 0 warning) ⇒ pas d'entrée `[ASK-USER]`.
+
+**Cron harnais** : `0971b296` (`23 */12 * * *`, `/surveillance`, **seul**) → prochain tir 02/01 11:36Z (12 h après sa création de 00:11Z).
+
+**Tâches et backups.** 6 tâches `Hermes*` à `0x0`, `NextRunTime` non nul ; GDrive 01/01 00:53Z `OK produced hermes-essentials-20270101-0053Z.tar.gz` (3 282 656 o) ; copie horaire cohérente 23:17Z → 23:47Z OK (1 569 296 384 o, 1 814 s, `journal_mode=wal`) ; pruner 01/01 01:23Z → 01:44Z : 188 entrées, 1 029 Mo, `scratch_after_mb=41359`.
+
+**Skills** : 67 722 / 57 364 / 62 644 — inchangés ; 0 dossier `*.rollback-broken`, 0 SKILL.md > 90 ko.
+
+**Dettes restantes** : latence des tours (835,8 s et 708,9 s ce feu) ; `cache` du volume 41 359 Mo > ligne rouge 30 Go ; D: de l'hôte en baisse (145,5 GiB) ; 5 bases en `delete` sur 9p ; PR #26 brouillon ; 60 fichiers périmés du delta fork ; Phase D (gel G).
+
+**Scratch** : `.tmp/surv-20270102T0053Z/build/` (`m1.py` à `m13.py`, `host.ps1`, sorties `.out`, `degraded_force2.out`, `questions.json`).
